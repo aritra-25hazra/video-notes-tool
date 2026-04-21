@@ -326,21 +326,28 @@ async def _process_pipeline(
         transcript_data = None
         if url:
             update_job(job_id, ProcessingStage.DOWNLOADING)
-            info = await video_service.get_video_info(url)
-            video_title = info.get("title", "Video")
 
-            # --- Primary path: YouTube Transcript API (no download, no 403) ---
+            # Extract video title without yt-dlp (safe regex-only approach for cloud)
             video_id = video_service.extract_video_id(url)
+            video_title = f"YouTube Video ({video_id})" if video_id else "Video"
+
+            # --- Primary path: YouTube Transcript API (no download, no SSL issues) ---
             if video_id:
                 try:
                     transcript_data = await video_service.get_youtube_transcript(video_id, language.value)
                     logger.info(f"[{job_id}] Got transcript via YouTube Transcript API ({len(transcript_data['segments'])} segments)")
                 except Exception as e:
-                    logger.warning(f"[{job_id}] Transcript API failed ({e}), falling back to audio download")
-
-            # --- Fallback: download audio + Whisper ---
-            if transcript_data is None:
-                audio_path = await video_service.download_youtube_audio(url, job_dir)
+                    logger.warning(f"[{job_id}] Transcript API failed: {e}")
+                    # In cloud environments, yt-dlp is blocked by YouTube at SSL level.
+                    # We raise a clear error instead of attempting a doomed download.
+                    raise RuntimeError(
+                        "This video does not have auto-generated captions available. "
+                        "In cloud deployments, direct audio download is blocked by YouTube. "
+                        "Please either: (1) use a YouTube video that has auto-generated captions enabled, "
+                        "or (2) download the video locally and upload the file directly."
+                    )
+            else:
+                raise RuntimeError("Invalid YouTube URL. Please provide a valid YouTube video link.")
 
         elif file:
             update_job(job_id, ProcessingStage.DOWNLOADING, "(saving upload)")
