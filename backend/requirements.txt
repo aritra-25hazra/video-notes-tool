@@ -11,3 +11,5 @@ pydantic-settings
 python-dotenv
 sse-starlette
 aiofiles
+imageio
+imageio-ffmpeg
