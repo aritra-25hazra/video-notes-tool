@@ -324,30 +324,41 @@ async def _process_pipeline(
 
         # Step 1: Get video info + transcript
         transcript_data = None
+        IS_CLOUD = bool(os.environ.get("SPACE_ID") or os.environ.get("HF_SPACE_ID"))
+
         if url:
             update_job(job_id, ProcessingStage.DOWNLOADING)
 
-            # Extract video title without yt-dlp (safe regex-only approach for cloud)
             video_id = video_service.extract_video_id(url)
-            video_title = f"YouTube Video ({video_id})" if video_id else "Video"
 
-            # --- Primary path: YouTube Transcript API (no download, no SSL issues) ---
+            # Try to get title via yt-dlp (non-blocking — failure is OK)
+            if not IS_CLOUD and video_id:
+                try:
+                    info = await video_service.get_video_info(url)
+                    video_title = info.get("title", f"YouTube Video ({video_id})")
+                except Exception:
+                    video_title = f"YouTube Video ({video_id})"
+            else:
+                video_title = f"YouTube Video ({video_id})" if video_id else "Video"
+
+            # --- Primary: YouTube Transcript API (fast, no download needed) ---
             if video_id:
                 try:
                     transcript_data = await video_service.get_youtube_transcript(video_id, language.value)
-                    logger.info(f"[{job_id}] Got transcript via YouTube Transcript API ({len(transcript_data['segments'])} segments)")
+                    logger.info(f"[{job_id}] Transcript via YouTube API ({len(transcript_data['segments'])} segments)")
                 except Exception as e:
                     logger.warning(f"[{job_id}] Transcript API failed: {e}")
-                    # In cloud environments, yt-dlp is blocked by YouTube at SSL level.
-                    # We raise a clear error instead of attempting a doomed download.
+
+            # --- Fallback: yt-dlp audio download + Whisper (local only) ---
+            if transcript_data is None:
+                if IS_CLOUD:
                     raise RuntimeError(
-                        "This video does not have auto-generated captions available. "
-                        "In cloud deployments, direct audio download is blocked by YouTube. "
-                        "Please either: (1) use a YouTube video that has auto-generated captions enabled, "
-                        "or (2) download the video locally and upload the file directly."
+                        "This video does not have auto-generated captions. "
+                        "In cloud mode, please upload the video file directly instead of a URL."
                     )
-            else:
-                raise RuntimeError("Invalid YouTube URL. Please provide a valid YouTube video link.")
+                logger.info(f"[{job_id}] Falling back to yt-dlp audio download + Whisper")
+                update_job(job_id, ProcessingStage.DOWNLOADING, "(downloading audio)")
+                audio_path = await video_service.download_youtube_audio(url, job_dir)
 
         elif file:
             update_job(job_id, ProcessingStage.DOWNLOADING, "(saving upload)")
