@@ -99,13 +99,16 @@ async def download_youtube_audio(url: str, output_dir: Path) -> Path:
     cmd = [
         "yt-dlp",
         "--rm-cache-dir",
-        "--extractor-args", "youtube:player_client=mweb,web",
+        "--extractor-args", "youtube:player_client=android,mweb,web",
         "--ffmpeg-location", FFMPEG_PATH,
         "--extract-audio",
         "--audio-format", "wav",
         "--audio-quality", "0",
         "--output", str(output_dir / "audio.%(ext)s"),
         "--no-playlist",
+        "--no-check-certificates",
+        "--legacy-server-connect",
+        "--geo-bypass",
         "--quiet",
         url,
     ]
