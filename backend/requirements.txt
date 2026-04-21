@@ -13,3 +13,4 @@ sse-starlette
 aiofiles
 imageio
 imageio-ffmpeg
+curl-cffi
