@@ -99,7 +99,7 @@ async def download_youtube_audio(url: str, output_dir: Path) -> Path:
     cmd = [
         "yt-dlp",
         "--rm-cache-dir",
-        "--extractor-args", "youtube:player_client=android,mweb,web",
+        "--extractor-args", "youtube:player_client=android,ios,mweb",
         "--ffmpeg-location", FFMPEG_PATH,
         "--extract-audio",
         "--audio-format", "wav",
@@ -108,6 +108,7 @@ async def download_youtube_audio(url: str, output_dir: Path) -> Path:
         "--no-playlist",
         "--no-check-certificates",
         "--legacy-server-connect",
+        "--force-ipv4",
         "--geo-bypass",
         "--quiet",
         url,
@@ -181,10 +182,13 @@ async def get_video_info(url: str) -> dict:
     cmd = [
         "yt-dlp",
         "--rm-cache-dir",
-        "--extractor-args", "youtube:player_client=mweb,web",
+        "--extractor-args", "youtube:player_client=android,ios,mweb",
         "--dump-json",
         "--no-download",
         "--no-playlist",
+        "--no-check-certificates",
+        "--legacy-server-connect",
+        "--force-ipv4",
         url,
     ]
 
