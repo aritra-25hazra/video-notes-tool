@@ -1,3 +1,12 @@
+---
+title: VideoNotes AI
+emoji: 🎥
+colorFrom: indigo
+colorTo: purple
+sdk: docker
+pinned: false
+---
+
 # 🎬 VideoNotes AI
 
 > Transform long videos into organized notes, key timestamps, and clear action items — powered by AI.
