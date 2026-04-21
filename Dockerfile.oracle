@@ -1,0 +1,32 @@
+# Oracle Cloud ARM-compatible Dockerfile
+# Works on VM.Standard.A1.Flex (ARM64 — 4 OCPUs, 24GB RAM)
+FROM python:3.11-slim
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    ffmpeg \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+# Set working directory
+WORKDIR /app
+
+# Copy and install Python dependencies
+COPY backend/requirements.txt ./backend/
+RUN pip install --no-cache-dir -r backend/requirements.txt
+
+# Copy all source files
+COPY . .
+
+# Create persistent data directory
+RUN mkdir -p /app/data
+
+# Environment defaults
+ENV DATA_DIR="/app/data"
+ENV PORT=8500
+
+EXPOSE 8500
+
+WORKDIR /app/backend
+
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8500"]
