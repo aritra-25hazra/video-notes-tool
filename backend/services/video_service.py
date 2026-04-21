@@ -110,7 +110,7 @@ async def download_youtube_audio(url: str, output_dir: Path) -> Path:
         "--legacy-server-connect",
         "--force-ipv4",
         "--geo-bypass",
-        "--impersonate", "chrome",
+        "--impersonate", "chrome110",
         "--quiet",
         url,
     ]
@@ -190,7 +190,7 @@ async def get_video_info(url: str) -> dict:
         "--no-check-certificates",
         "--legacy-server-connect",
         "--force-ipv4",
-        "--impersonate", "chrome",
+        "--impersonate", "chrome110",
         url,
     ]
 
