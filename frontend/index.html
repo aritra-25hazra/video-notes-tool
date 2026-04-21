@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Convert long videos into organized notes, timestamps, action items, analytics, quiz, subtitles and more with AI. Supports YouTube, lectures, and meetings.">
+    <title>VideoNotes AI — Smart Video Summarizer</title>
+    <link rel="stylesheet" href="/static/index.css?v=3">
+    <link rel="manifest" href="/static/manifest.json">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+</head>
+<body>
+    <!-- Animated 3D Mesh Gradient Background -->
+    <div class="mesh-bg" id="mesh-bg">
+        <div class="blob blob-1"></div>
+        <div class="blob blob-2"></div>
+        <div class="blob blob-3"></div>
+        <div class="blob blob-4"></div>
+    </div>
+
+    <!-- ─── Toast Container ──────────────────────────── -->
+    <div id="toast-container" class="toast-container"></div>
+
+    <!-- ─── Shared Navbar ────────────────────────────── -->
+    <nav class="app-nav" id="app-nav">
+        <div class="nav-inner">
+            <a href="/app" class="nav-logo">
+                <div class="nav-logo-icon">🎬</div>
+                <span class="nav-logo-text">VideoNotes AI</span>
+            </a>
+            <div class="nav-links">
+                <a href="/app" class="nav-link active" id="nav-app">⚡ App</a>
+                <a href="/history" class="nav-link" id="nav-history">📚 History</a>
+            </div>
+            <div class="nav-actions">
+                <button class="theme-toggle" id="theme-toggle" title="Toggle light/dark mode">🌙</button>
+            </div>
+        </div>
+    </nav>
+
+    <!-- ─── Onboarding Tour Overlay ──────────────────── -->
+    <div id="tour-overlay" class="tour-overlay hidden">
+        <div class="tour-backdrop"></div>
+        <div class="tour-card glass-card">
+            <div class="tour-step-indicator" id="tour-step-indicator">Step 1 of 5</div>
+            <div class="tour-icon" id="tour-icon">🔗</div>
+            <h3 class="tour-title" id="tour-title">Paste a YouTube URL</h3>
+            <p class="tour-desc" id="tour-desc">Enter any YouTube video link in the URL field below. You can also upload a local video file or record live audio from your microphone.</p>
+            <div class="tour-actions">
+                <button class="export-btn" id="tour-skip" style="font-size:0.85rem;padding:10px 20px">Skip Tour</button>
+                <button class="process-btn" id="tour-next" style="padding:12px 32px;font-size:1rem">Next →</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ─── Share Modal ───────────────────────────────── -->
+    <div id="share-modal" class="modal-overlay hidden">
+        <div class="modal-card glass-card">
+            <div class="modal-header">
+                <h3>🔗 Share Results</h3>
+                <button class="modal-close" onclick="closeModal('share-modal')">✕</button>
+            </div>
+            <p style="color:var(--text-secondary);margin-bottom:var(--space-lg)">Anyone with this link can view these results (read-only).</p>
+            <div class="share-link-row">
+                <input type="text" class="url-input" id="share-link-input" readonly placeholder="Generating link...">
+                <button class="export-btn" id="copy-share-link-btn" onclick="copyShareLink()">📋 Copy</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ─── Email Modal ───────────────────────────────── -->
+    <div id="email-modal" class="modal-overlay hidden">
+        <div class="modal-card glass-card">
+            <div class="modal-header">
+                <h3>✉️ Email Notes</h3>
+                <button class="modal-close" onclick="closeModal('email-modal')">✕</button>
+            </div>
+            <p style="color:var(--text-secondary);margin-bottom:var(--space-lg)">Send the full notes summary to your email.</p>
+            <input type="email" class="url-input" id="email-input" placeholder="you@example.com" style="margin-bottom:var(--space-md);width:100%">
+            <button class="process-btn" onclick="sendEmail()" style="width:100%;justify-content:center">✉️ Send Notes</button>
+        </div>
+    </div>
+
+    <!-- ─── Notion Modal ──────────────────────────────── -->
+    <div id="notion-modal" class="modal-overlay hidden">
+        <div class="modal-card glass-card">
+            <div class="modal-header">
+                <h3>📝 Export to Notion</h3>
+                <button class="modal-close" onclick="closeModal('notion-modal')">✕</button>
+            </div>
+            <p style="color:var(--text-secondary);margin-bottom:var(--space-md)">Enter your Notion credentials. These are saved locally in your browser only — never sent to our server.</p>
+            <label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:4px">Notion API Key</label>
+            <input type="password" class="url-input" id="notion-api-key" placeholder="secret_..." style="margin-bottom:var(--space-md);width:100%">
+            <label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:4px">Database/Page ID</label>
+            <input type="text" class="url-input" id="notion-db-id" placeholder="32-character page ID" style="margin-bottom:var(--space-lg);width:100%">
+            <button class="process-btn" onclick="exportToNotion()" style="width:100%;justify-content:center">📤 Push to Notion</button>
+            <p style="font-size:0.75rem;color:var(--text-muted);margin-top:var(--space-sm);text-align:center">
+                <a href="https://notion.so/my-integrations" target="_blank" style="color:var(--blob-3)">Get your API key →</a>
+            </p>
+        </div>
+    </div>
+
+    <div class="app-container">
+
+        <!-- ─── Header ─────────────────────────────────── -->
+        <header class="app-header slide-up">
+            <div class="app-logo">
+                <div class="logo-icon">🎬</div>
+                <h1 class="app-title">VideoNotes AI</h1>
+            </div>
+            <p class="app-subtitle">Transform long videos into organized notes, key timestamps, action items, deep analytics, quizzes, and more — powered by AI</p>
+        </header>
+
+        <!-- ─── Input Section ──────────────────────────── -->
+        <section id="input-section" class="input-section glass-card slide-up">
+            <div class="input-tabs">
+                <button class="input-tab active" data-input="url" id="tab-url">🔗 YouTube URL</button>
+                <button class="input-tab" data-input="upload" id="tab-upload">📁 Upload Video</button>
+                <button class="input-tab" data-input="record" id="tab-record">🎙️ Live Record</button>
+            </div>
+
+            <!-- URL Input -->
+            <div id="url-input-area">
+                <div class="url-input-group">
+                    <input type="text" class="url-input" id="video-url"
+                           placeholder="Paste video URL — e.g. https://youtube.com/watch?v=..."
+                           autocomplete="off">
+                </div>
+            </div>
+
+            <!-- File Upload -->
+            <div id="upload-input-area" class="hidden">
+                <div class="upload-area" id="upload-drop-zone">
+                    <span class="icon">📤</span>
+                    <p class="label"><strong>Click to upload</strong> or drag &amp; drop</p>
+                    <p class="label" style="font-size:0.8rem; margin-top:4px; color:var(--text-muted)">MP4, MKV, AVI, MP3, WAV (max 500MB)</p>
+                    <input type="file" id="file-input" accept="video/*,audio/*">
+                    <p class="upload-file-name hidden" id="file-name"></p>
+                </div>
+            </div>
+
+            <!-- Live Recording -->
+            <div id="record-input-area" class="hidden">
+                <div style="text-align:center; padding:var(--space-2xl)">
+                    <button class="toolbar-btn" id="record-btn" style="font-size:1rem;padding:var(--space-md) var(--space-2xl)">🔴 Start Recording</button>
+                    <p id="record-status" style="margin-top:var(--space-md);color:var(--text-muted);font-size:0.85rem">Click to start recording from your microphone</p>
+                    <p id="record-timer" class="hidden" style="font-family:'JetBrains Mono',monospace;font-size:1.5rem;margin-top:var(--space-md);color:var(--accent-teal)">00:00</p>
+                </div>
+            </div>
+
+            <!-- Note Style Selector -->
+            <div class="style-selector-row">
+                <span class="lang-label">Note Style:</span>
+                <div class="style-selector" id="style-selector">
+                    <button class="style-btn active" data-style="standard" title="Standard structured notes">📝 Standard</button>
+                    <button class="style-btn" data-style="meeting" title="Meeting recap format">📋 Meeting Recap</button>
+                    <button class="style-btn" data-style="academic" title="Academic summary">🎓 Academic</button>
+                    <button class="style-btn" data-style="executive" title="Executive brief (very concise)">📊 Executive Brief</button>
+                    <button class="style-btn" data-style="insights" title="Key insights only">💡 Key Insights</button>
+                </div>
+            </div>
+
+            <!-- Controls -->
+            <div class="controls-row">
+                <div class="lang-switch-wrapper">
+                    <span class="lang-label">Output Language:</span>
+                    <div class="language-toggle">
+                        <button class="lang-btn active" data-lang="en" id="lang-en">🇬🇧 ENG</button>
+                        <button class="lang-btn" data-lang="hi" id="lang-hi">🇮🇳 हिंदी</button>
+                    </div>
+                </div>
+                <button class="process-btn" id="process-btn">
+                    <span id="btn-text">⚡ Process Video</span>
+                    <span class="spinner hidden" id="btn-spinner"></span>
+                </button>
+            </div>
+        </section>
+
+        <!-- ─── Processing Status ──────────────────────── -->
+        <section id="processing-section" class="processing-section glass-card hidden slide-up">
+            <div class="progress-header">
+                <span class="progress-label" id="progress-label">Processing...</span>
+                <span class="progress-percent" id="progress-percent">0%</span>
+            </div>
+            <div class="progress-bar-outer">
+                <div class="progress-bar-inner" id="progress-bar"></div>
+            </div>
+            <div class="progress-stages" id="progress-stages">
+                <div class="stage-chip" data-stage="downloading"><span class="dot"></span>Download</div>
+                <div class="stage-chip" data-stage="transcribing"><span class="dot"></span>Transcribe</div>
+                <div class="stage-chip" data-stage="generating_notes"><span class="dot"></span>AI Notes</div>
+                <div class="stage-chip" data-stage="indexing_rag"><span class="dot"></span>Search Index</div>
+                <div class="stage-chip" data-stage="analyzing"><span class="dot"></span>Analytics</div>
+            </div>
+        </section>
+
+        <!-- ─── Error ──────────────────────────────────── -->
+        <div id="error-section" class="hidden">
+            <div class="error-message"><span>⚠️</span><span id="error-text"></span></div>
+        </div>
+
+        <!-- ─── Summary Dashboard Cards ────────────────── -->
+        <section id="summary-section" class="hidden slide-up">
+            <div class="summary-grid">
+                <div class="summary-card"><div class="summary-icon">⏱️</div><div class="summary-value" id="sum-duration">--:--</div><div class="summary-label">Duration</div></div>
+                <div class="summary-card"><div class="summary-icon">📝</div><div class="summary-value" id="sum-words">--</div><div class="summary-label">Words</div></div>
+                <div class="summary-card"><div class="summary-icon">🎯</div><div class="summary-value" id="sum-wpm">--</div><div class="summary-label">Avg WPM</div></div>
+                <div class="summary-card"><div class="summary-icon">📊</div><div class="summary-value" id="sum-difficulty">--</div><div class="summary-label">Difficulty</div></div>
+                <div class="summary-card"><div class="summary-icon">📑</div><div class="summary-value" id="sum-chapters">--</div><div class="summary-label">Chapters</div></div>
+                <div class="summary-card"><div class="summary-icon">🏆</div><div class="summary-value" id="sum-effectiveness">--</div><div class="summary-label">Effectiveness</div></div>
+            </div>
+            <div class="auto-tags-bar" id="auto-tags-bar"></div>
+        </section>
+
+        <!-- ─── Toolbar ────────────────────────────────── -->
+        <section id="toolbar-section" class="hidden slide-up">
+            <div class="toolbar-bar" id="toolbar-bar">
+                <button class="toolbar-btn" id="btn-pdf" title="Export as PDF">📄 PDF Export</button>
+                <button class="toolbar-btn" id="btn-share" title="Share results">🔗 Share</button>
+                <button class="toolbar-btn" id="btn-email" title="Email notes">✉️ Email</button>
+                <button class="toolbar-btn" id="btn-notion" title="Export to Notion">📝 Notion</button>
+                <button class="toolbar-btn" id="btn-tts" title="Read aloud">🔊 Read Aloud</button>
+                <button class="toolbar-btn" id="btn-srt" title="Download subtitles">📺 Subtitles</button>
+                <button class="toolbar-btn" id="btn-quiz" title="Generate quiz">🧠 Quiz</button>
+                <button class="toolbar-btn" id="btn-coach" title="AI meeting coach">🎓 AI Coach</button>
+                <button class="toolbar-btn" id="btn-reading" title="Reading list">📚 Reading</button>
+                <button class="toolbar-btn" id="btn-followup" title="Follow-up email draft">📋 Follow-up</button>
+                <button class="toolbar-btn" id="btn-anki-export" title="Export to Anki">🃏 Anki</button>
+            </div>
+        </section>
+
+        <!-- ─── Results Section ────────────────────────── -->
+        <section id="results-section" class="results-section hidden slide-up">
+            <div class="glass-card">
+                <div class="results-header">
+                    <h2 class="results-title" id="results-title">📄 Results</h2>
+                    <div class="results-meta">
+                        <span class="meta-badge" id="meta-lang">🌐 English</span>
+                    </div>
+                </div>
+
+                <div class="result-tabs" id="main-result-tabs">
+                    <button class="result-tab active" data-tab="notes" id="rtab-notes">📝 Notes</button>
+                    <button class="result-tab" data-tab="timestamps" id="rtab-timestamps">⏱️ Timestamps <span class="count" id="ts-count">0</span></button>
+                    <button class="result-tab" data-tab="actions" id="rtab-actions">✅ Actions <span class="count" id="act-count">0</span></button>
+                    <button class="result-tab" data-tab="quotes" id="rtab-quotes">💬 Quotes <span class="count" id="qt-count">0</span></button>
+                    <button class="result-tab" data-tab="chapters" id="rtab-chapters">📑 Chapters <span class="count" id="ch-count">0</span></button>
+                    <button class="result-tab" data-tab="analytics" id="rtab-analytics">📊 Analytics</button>
+                    <button class="result-tab" data-tab="concepts" id="rtab-concepts">🔗 Concepts <span class="count" id="con-count">0</span></button>
+                </div>
+
+                <div class="tab-panel active" id="panel-notes"><div class="notes-content" id="notes-content"><div class="empty-state"><span class="icon">📝</span><p>Notes will appear here after processing</p></div></div></div>
+                <div class="tab-panel" id="panel-timestamps"><div class="timestamps-list" id="timestamps-list"></div></div>
+                <div class="tab-panel" id="panel-actions"><div class="actions-list" id="actions-list"></div></div>
+                <div class="tab-panel" id="panel-quotes"><div class="quotes-list" id="quotes-list"></div></div>
+                <div class="tab-panel" id="panel-chapters"><div class="chapters-list" id="chapters-list"></div></div>
+                <div class="tab-panel" id="panel-analytics"><div class="analytics-grid" id="analytics-grid"></div></div>
+                <div class="tab-panel" id="panel-concepts"><div class="concepts-grid" id="concepts-grid"></div></div>
+
+                <div class="export-bar">
+                    <button class="export-btn" id="export-md-btn">📋 Export Markdown</button>
+                    <button class="export-btn" id="export-copy-btn">📄 Copy to Clipboard</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- ─── Quiz Section ───────────────────────────── -->
+        <section id="quiz-section" class="hidden slide-up">
+            <div class="glass-card">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-lg)">
+                    <h3>🧠 Quiz &amp; Flashcards</h3>
+                    <button class="toolbar-btn" id="btn-anki-export2">📥 Export Anki</button>
+                </div>
+                <div id="quiz-content"></div>
+            </div>
+        </section>
+
+        <!-- ─── Coach Section ──────────────────────────── -->
+        <section id="coach-section" class="hidden slide-up">
+            <div class="glass-card">
+                <h3 style="margin-bottom:var(--space-lg)">🎓 AI Meeting Coach</h3>
+                <div id="coach-content"></div>
+            </div>
+        </section>
+
+        <!-- ─── Reading List ───────────────────────────── -->
+        <section id="reading-section" class="hidden slide-up">
+            <div class="glass-card">
+                <h3 style="margin-bottom:var(--space-lg)">📚 Recommended Reading</h3>
+                <div id="reading-content"></div>
+            </div>
+        </section>
+
+        <!-- ─── Chat Section ───────────────────────────── -->
+        <section id="chat-section" class="chat-section glass-card hidden slide-up">
+            <div class="chat-header">
+                <span style="font-size:1.5rem">💬</span>
+                <h3>Ask about the Video</h3>
+                <div class="chat-lang-toggle" style="margin-left:auto; display:flex; background:var(--bg-glass); border-radius:var(--radius-full); padding:3px;">
+                    <button class="chat-lang-btn active" data-lang="en" id="chat-lang-en">🇬🇧 ENG</button>
+                    <button class="chat-lang-btn" data-lang="hi" id="chat-lang-hi">🇮🇳 HIN</button>
+                </div>
+                <span class="meta-badge" style="margin-left:12px">RAG-powered</span>
+            </div>
+            <div class="chat-messages" id="chat-messages">
+                <div class="chat-bubble assistant">Hi! I've indexed the video content. Ask me anything about what was discussed — I'll find the relevant parts and answer with context.</div>
+            </div>
+            <div class="chat-input-group">
+                <input type="text" class="chat-input" id="chat-input" placeholder="Ask a question about the video..." autocomplete="off">
+                <button class="chat-send-btn" id="chat-send-btn">➤</button>
+            </div>
+        </section>
+
+    </div>
+
+    <script src="/static/app.js?v=6"></script>
+    <script>
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('/static/sw.js').catch(() => {});
+        }
+    </script>
+</body>
+</html>

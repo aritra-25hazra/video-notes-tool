@@ -1,0 +1,27 @@
+# Environments
+.env
+.venv/
+__pycache__/
+*.pyc
+
+# Local dependencies
+node_modules/
+
+# OS files
+.DS_Store
+
+# Data Directories (These are managed separately on the cloud persistent volume)
+backend/data/
+backend/uploads/
+backend/jobs/
+backend/chroma_data/
+backend/videonotes.db*
+
+# Ignore heavy media files and audio processing temps
+*.mp4
+*.wav
+*.mp3
+*.webm
+*.m4a
+*.png
+*.docx

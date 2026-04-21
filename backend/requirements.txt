@@ -1,0 +1,13 @@
+fastapi[standard]
+uvicorn[standard]
+python-multipart
+openai-whisper
+yt-dlp
+pydub
+google-genai
+chromadb
+sentence-transformers
+pydantic-settings
+python-dotenv
+sse-starlette
+aiofiles

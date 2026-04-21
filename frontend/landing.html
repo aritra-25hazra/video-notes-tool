@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VideoNotes AI — Turn Any Video Into Organized Notes</title>
+  <meta name="description" content="AI-powered tool that converts YouTube videos into organized notes, timestamps, action items, quizzes, analytics, and more in seconds.">
+  <link rel="stylesheet" href="/static/index.css?v=3">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+  <style>
+    body { padding-top: 64px; }
+    .hero-section { text-align: center; padding: var(--space-3xl) var(--space-lg); max-width: 900px; margin: 0 auto; }
+    .hero-badge { display: inline-flex; align-items: center; gap: 8px; background: rgba(99,102,241,0.15); border: 1px solid rgba(99,102,241,0.4); border-radius: var(--radius-full); padding: 6px 20px; font-size: 0.85rem; font-weight: 700; color: #a5b4fc; margin-bottom: var(--space-xl); letter-spacing: 0.05em; text-transform: uppercase; }
+    .hero-h1 { font-family: 'Outfit', sans-serif; font-size: clamp(2.8rem, 6vw, 5.5rem); font-weight: 900; letter-spacing: -0.04em; line-height: 1.05; background: var(--gradient-text); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; margin-bottom: var(--space-lg); }
+    .hero-sub { font-size: 1.3rem; color: var(--text-secondary); max-width: 620px; margin: 0 auto var(--space-2xl); line-height: 1.7; }
+    .hero-cta { display: flex; gap: var(--space-md); justify-content: center; flex-wrap: wrap; margin-bottom: var(--space-3xl); }
+    .hero-cta a { text-decoration: none; }
+    .cta-secondary { padding: 16px 36px; background: var(--bg-glass); border: 1px solid var(--border); border-radius: var(--radius-full); color: var(--text-primary); font-family: 'Outfit'; font-size: 1rem; font-weight: 600; cursor: pointer; transition: all 0.3s var(--ease-spring); backdrop-filter: blur(10px); }
+    .cta-secondary:hover { background: var(--bg-glass-hover); border-color: var(--border-active); transform: translateY(-2px); }
+    .hero-demo { max-width: 860px; margin: 0 auto var(--space-3xl); border-radius: var(--radius-xl); overflow: hidden; border: 1px solid var(--border); box-shadow: var(--shadow-lg); }
+    .hero-demo img { width: 100%; display: block; }
+    .features-section { max-width: 1100px; margin: 0 auto; padding: 0 var(--space-lg) var(--space-3xl); }
+    .section-label { font-family: 'Outfit'; font-size: 2.5rem; font-weight: 800; text-align: center; margin-bottom: var(--space-2xl); background: var(--gradient-text); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
+    .feat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--space-lg); }
+    .feat-card { background: var(--bg-glass); border: 1px solid var(--border); border-radius: var(--radius-xl); padding: var(--space-2xl); transition: all 0.3s var(--ease-spring); }
+    .feat-card:hover { border-color: var(--border-active); transform: translateY(-6px); box-shadow: var(--shadow-lg); }
+    .feat-icon { font-size: 2.5rem; margin-bottom: var(--space-md); display: block; }
+    .feat-title { font-family: 'Outfit'; font-size: 1.2rem; font-weight: 700; margin-bottom: var(--space-sm); }
+    .feat-desc { color: var(--text-secondary); font-size: 0.95rem; line-height: 1.6; }
+    .steps-section { max-width: 800px; margin: 0 auto; padding: 0 var(--space-lg) var(--space-3xl); }
+    .steps { display: flex; flex-direction: column; gap: var(--space-lg); }
+    .step { display: flex; gap: var(--space-lg); align-items: flex-start; }
+    .step-num { width: 48px; height: 48px; border-radius: var(--radius-full); background: var(--gradient-primary); display: flex; align-items: center; justify-content: center; font-weight: 900; font-family: 'Outfit'; font-size: 1.3rem; flex-shrink: 0; color: white; box-shadow: var(--shadow-md); }
+    .step-content h3 { font-family: 'Outfit'; font-size: 1.3rem; margin-bottom: var(--space-sm); }
+    .step-content p { color: var(--text-secondary); line-height: 1.6; }
+    .footer { text-align: center; padding: var(--space-2xl) var(--space-lg); color: var(--text-muted); border-top: 1px solid var(--border); font-size: 0.9rem; }
+    .footer a { color: var(--blob-3); text-decoration: none; }
+    @media (max-width: 640px) {
+      .hero-h1 { font-size: 2.3rem; }
+      .feat-grid { grid-template-columns: 1fr; }
+      .step { flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <div class="mesh-bg">
+    <div class="blob blob-1"></div><div class="blob blob-2"></div>
+    <div class="blob blob-3"></div><div class="blob blob-4"></div>
+  </div>
+
+  <!-- Navbar -->
+  <nav class="app-nav">
+    <div class="nav-inner">
+      <a href="/" class="nav-logo">
+        <div class="nav-logo-icon">🎬</div>
+        <span class="nav-logo-text">VideoNotes AI</span>
+      </a>
+      <div class="nav-links">
+        <a href="/app" class="nav-link">⚡ App</a>
+        <a href="/history" class="nav-link">📚 History</a>
+      </div>
+      <div class="nav-actions">
+        <button class="theme-toggle" id="theme-toggle" title="Toggle theme">🌙</button>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Hero -->
+  <section class="hero-section">
+    <div class="hero-badge">🚀 AI-Powered · Free to Use</div>
+    <h1 class="hero-h1">Turn Any Video Into<br>Organized Notes</h1>
+    <p class="hero-sub">Paste a YouTube link and get AI-generated notes, key timestamps, action items, quizzes, analytics, and more — in seconds.</p>
+    <div class="hero-cta">
+      <a href="/app">
+        <button class="process-btn" style="font-size:1.1rem;padding:18px 48px">⚡ Start Processing</button>
+      </a>
+      <a href="/history">
+        <button class="cta-secondary">📚 View History</button>
+      </a>
+    </div>
+    <div class="hero-demo">
+      <img src="/static/ui_screenshot.png" alt="VideoNotes AI Screenshot" onerror="this.style.display='none'">
+      <div id="demo-placeholder" style="height:320px;display:flex;align-items:center;justify-content:center;background:var(--bg-glass);font-size:4rem;flex-direction:column;gap:16px">
+        🎬
+        <p style="font-family:'Outfit';font-size:1.5rem;font-weight:700;background:var(--gradient-text);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text">VideoNotes AI in Action</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Features -->
+  <section class="features-section">
+    <h2 class="section-label">Everything You Need</h2>
+    <div class="feat-grid">
+      <div class="feat-card"><span class="feat-icon">📝</span><div class="feat-title">AI-Generated Notes</div><p class="feat-desc">Get structured, markdown-formatted notes in your chosen style — Standard, Meeting Recap, Academic, Executive, or Key Insights.</p></div>
+      <div class="feat-card"><span class="feat-icon">⏱️</span><div class="feat-title">Key Timestamps</div><p class="feat-desc">Jump to exactly the right moment with AI-identified timestamps, each with importance ratings (high/medium/low).</p></div>
+      <div class="feat-card"><span class="feat-icon">✅</span><div class="feat-title">Action Items</div><p class="feat-desc">Never miss a follow-up. AI extracts all tasks, decisions, and commitments with priority labels and categories.</p></div>
+      <div class="feat-card"><span class="feat-icon">💬</span><div class="feat-title">AI Chat (RAG)</div><p class="feat-desc">Ask any question about the video and get context-aware answers powered by your transcript — like having a smart search.</p></div>
+      <div class="feat-card"><span class="feat-icon">📊</span><div class="feat-title">Deep Analytics</div><p class="feat-desc">Speaking pace, filler words, silence analysis, meeting effectiveness score, difficulty rating, and more.</p></div>
+      <div class="feat-card"><span class="feat-icon">🧠</span><div class="feat-title">Quiz & Flashcards</div><p class="feat-desc">Auto-generate MCQs and flashcards from the video content for study or training. Export to Anki.</p></div>
+      <div class="feat-card"><span class="feat-icon">📄</span><div class="feat-title">PDF & Markdown Export</div><p class="feat-desc">Download a beautifully formatted PDF report or a Markdown file. Export to Notion or share a read-only link.</p></div>
+      <div class="feat-card"><span class="feat-icon">🌐</span><div class="feat-title">Bilingual Support</div><p class="feat-desc">Process videos in English or Hindi. Chat in either language. All notes, actions, and summaries adapt to your choice.</p></div>
+      <div class="feat-card"><span class="feat-icon">🔗</span><div class="feat-title">Share Links</div><p class="feat-desc">Share a read-only link to your processed results with anyone — no account required for recipients.</p></div>
+    </div>
+  </section>
+
+  <!-- How It Works -->
+  <section class="steps-section">
+    <h2 class="section-label">How It Works</h2>
+    <div class="steps">
+      <div class="step">
+        <div class="step-num">1</div>
+        <div class="step-content">
+          <h3>Paste your YouTube URL</h3>
+          <p>Drop any YouTube link into the URL field. Or upload a local MP4, MKV, or audio file directly. We even support live microphone recording.</p>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-num">2</div>
+        <div class="step-content">
+          <h3>Choose your style & language</h3>
+          <p>Pick from 5 note styles. Select English or Hindi as your output language. Then hit Process Video.</p>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-num">3</div>
+        <div class="step-content">
+          <h3>AI processes everything</h3>
+          <p>Our pipeline fetches the transcript, generates structured notes, extracts timestamps & actions, runs analytics, and builds a search index — all automatically.</p>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-num">4</div>
+        <div class="step-content">
+          <h3>Explore, export, and share</h3>
+          <p>Browse your results, chat with the AI, download a PDF, share a link, export to Notion, or email yourself a summary.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <p>VideoNotes AI · Built with ❤️ using FastAPI, Whisper, and Gemma</p>
+    <p style="margin-top:8px"><a href="/app">Start now →</a></p>
+  </footer>
+
+  <script>
+    const saved = localStorage.getItem('vn_theme') || 'dark';
+    if (saved === 'light') document.documentElement.setAttribute('data-theme', 'light');
+    const btn = document.getElementById('theme-toggle');
+    if (btn) {
+      btn.textContent = saved === 'light' ? '☀️' : '🌙';
+      btn.addEventListener('click', () => {
+        const cur = document.documentElement.getAttribute('data-theme');
+        if (cur === 'light') { document.documentElement.removeAttribute('data-theme'); btn.textContent = '🌙'; localStorage.setItem('vn_theme', 'dark'); }
+        else { document.documentElement.setAttribute('data-theme', 'light'); btn.textContent = '☀️'; localStorage.setItem('vn_theme', 'light'); }
+      });
+    }
+    // Hide placeholder if screenshot loaded
+    document.querySelector('.hero-demo img')?.addEventListener('load', () => {
+      document.getElementById('demo-placeholder').style.display = 'none';
+    });
+  </script>
+</body>
+</html>

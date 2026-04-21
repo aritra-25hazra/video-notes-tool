@@ -1,0 +1,23 @@
+version: '3.8'
+
+services:
+  videonotes:
+    build: .
+    container_name: videonotes-app
+    ports:
+      - "8500:8500"
+    volumes:
+      # Creates a persistent volume for the docker container to store jobs, SQLite DB, and ChromaDB internally
+      - videonotes_data:/app/data
+    env_file:
+      - .env
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+        reservations:
+          memory: 2G
+
+volumes:
+  videonotes_data:

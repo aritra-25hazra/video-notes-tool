@@ -1,0 +1,830 @@
+/**
+ * VideoNotes AI — Frontend Application Logic v5
+ * Features: Toast system, onboarding tour, share links, email modal,
+ * Notion export, note style selector, quotes tab, PDF fix, history nav,
+ * dark/light persistence, full mobile support, keyboard shortcuts.
+ */
+
+// ─── State ──────────────────────────────────────────────
+const state = {
+  jobId: null,
+  inputMode: 'url',
+  language: 'en',
+  noteStyle: 'standard',
+  chatLanguage: 'en',
+  pollInterval: null,
+  results: null,
+  recording: false,
+  mediaRecorder: null,
+  recordChunks: [],
+  recordTimer: null,
+  recordSeconds: 0,
+};
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => document.querySelectorAll(sel);
+
+// ─── Init ───────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', () => {
+  setupThemeToggle();
+  setupInputTabs();
+  setupLanguageToggle();
+  setupNoteStyleSelector();
+  setupFileUpload();
+  setupProcessButton();
+  setupResultTabs();
+  setupChat();
+  setupExport();
+  setupToolbar();
+  setupRecording();
+  setupKeyboardShortcuts();
+  checkOnboarding();
+  
+  // Load existing job from URL if present
+  const params = new URLSearchParams(window.location.search);
+  const existingJob = params.get('job');
+  if (existingJob) {
+    state.jobId = existingJob;
+    $('#input-section').classList.add('hidden');
+    $('#processing-section').classList.remove('hidden');
+    loadResults();
+  }
+});
+
+// ─── Toast System ────────────────────────────────────────
+function toast(msg, type = 'info', duration = 4000) {
+  const icons = { success: '✅', error: '❌', info: 'ℹ️' };
+  const container = $('#toast-container');
+  if (!container) return;
+  const el = document.createElement('div');
+  el.className = `toast toast-${type}`;
+  el.innerHTML = `<span class="toast-icon">${icons[type]}</span><span class="toast-msg">${msg}</span><button class="toast-close" onclick="this.parentElement.remove()">✕</button>`;
+  container.appendChild(el);
+  setTimeout(() => {
+    el.classList.add('toast-out');
+    setTimeout(() => el.remove(), 300);
+  }, duration);
+}
+
+// ─── Onboarding Tour ─────────────────────────────────────
+const TOUR_STEPS = [
+  { icon: '🔗', title: 'Paste a YouTube URL', desc: 'Enter any YouTube video link in the URL field. You can also upload a local video file or even record live audio!' },
+  { icon: '📝', title: 'Choose Note Style', desc: 'Select how you want your notes formatted — Standard, Meeting Recap, Academic, Executive Brief, or Key Insights.' },
+  { icon: '⚡', title: 'Click Process Video', desc: 'Hit the Process button and watch the AI pipeline run — transcribing, generating notes, building the search index, and running analytics.' },
+  { icon: '📊', title: 'Explore the Results', desc: 'Switch between Notes, Timestamps, Actions, Quotes, Chapters, Analytics, and Concepts tabs to explore everything.' },
+  { icon: '🔗', title: 'Export & Share', desc: 'Export as PDF, Markdown, or Notion. Share a read-only link, email yourself the summary, or chat with the AI about any part of the video.' },
+];
+let tourStep = 0;
+
+function checkOnboarding() {
+  if (!localStorage.getItem('vn_tour_done')) {
+    setTimeout(startTour, 800);
+  }
+}
+
+function startTour() {
+  tourStep = 0;
+  showTourStep();
+  $('#tour-overlay')?.classList.remove('hidden');
+}
+
+function showTourStep() {
+  const step = TOUR_STEPS[tourStep];
+  if (!step) return endTour();
+  $('#tour-icon').textContent = step.icon;
+  $('#tour-title').textContent = step.title;
+  $('#tour-desc').textContent = step.desc;
+  $('#tour-step-indicator').textContent = `Step ${tourStep + 1} of ${TOUR_STEPS.length}`;
+  const nextBtn = $('#tour-next');
+  if (nextBtn) nextBtn.textContent = tourStep === TOUR_STEPS.length - 1 ? '🎉 Get Started' : 'Next →';
+}
+
+function endTour() {
+  $('#tour-overlay')?.classList.add('hidden');
+  localStorage.setItem('vn_tour_done', '1');
+}
+
+document.addEventListener('click', (e) => {
+  if (e.target.id === 'tour-next') { tourStep++; showTourStep(); }
+  if (e.target.id === 'tour-skip') endTour();
+});
+
+// ─── Modal Helpers ───────────────────────────────────────
+function openModal(id) { $(`#${id}`)?.classList.remove('hidden'); }
+function closeModal(id) { $(`#${id}`)?.classList.add('hidden'); }
+window.closeModal = closeModal;
+
+// ─── Theme Toggle ────────────────────────────────────────
+function setupThemeToggle() {
+  const btn = $('#theme-toggle');
+  if (!btn) return;
+  const saved = localStorage.getItem('vn_theme') || 'dark';
+  if (saved === 'light') {
+    document.documentElement.setAttribute('data-theme', 'light');
+    btn.textContent = '☀️';
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+    btn.textContent = '🌙';
+  }
+  btn.addEventListener('click', () => {
+    const current = document.documentElement.getAttribute('data-theme');
+    if (current === 'light') {
+      document.documentElement.removeAttribute('data-theme');
+      btn.textContent = '🌙';
+      localStorage.setItem('vn_theme', 'dark');
+    } else {
+      document.documentElement.setAttribute('data-theme', 'light');
+      btn.textContent = '☀️';
+      localStorage.setItem('vn_theme', 'light');
+    }
+  });
+}
+
+// ─── Note Style Selector ─────────────────────────────────
+function setupNoteStyleSelector() {
+  $$('.style-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      $$('.style-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.noteStyle = btn.dataset.style;
+    });
+  });
+}
+
+// ─── Input Tabs ──────────────────────────────────────────
+function setupInputTabs() {
+  $$('.input-tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      $$('.input-tab').forEach(t => t.classList.remove('active'));
+      tab.classList.add('active');
+      state.inputMode = tab.dataset.input;
+      $('#url-input-area').classList.toggle('hidden', state.inputMode !== 'url');
+      $('#upload-input-area').classList.toggle('hidden', state.inputMode !== 'upload');
+      $('#record-input-area').classList.toggle('hidden', state.inputMode !== 'record');
+    });
+  });
+}
+
+// ─── Language Toggle ─────────────────────────────────────
+function setupLanguageToggle() {
+  $$('.lang-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      $$('.lang-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.language = btn.dataset.lang;
+    });
+  });
+}
+
+// ─── File Upload ─────────────────────────────────────────
+function setupFileUpload() {
+  const dropZone = $('#upload-drop-zone');
+  const fileInput = $('#file-input');
+  if (!dropZone || !fileInput) return;
+  ['dragenter', 'dragover'].forEach(e => dropZone.addEventListener(e, ev => { ev.preventDefault(); dropZone.classList.add('dragover'); }));
+  ['dragleave', 'drop'].forEach(e => dropZone.addEventListener(e, ev => { ev.preventDefault(); dropZone.classList.remove('dragover'); }));
+  dropZone.addEventListener('drop', ev => { const f = ev.dataTransfer.files; if (f.length) { fileInput.files = f; showFileName(f[0].name); } });
+  fileInput.addEventListener('change', () => { if (fileInput.files.length) showFileName(fileInput.files[0].name); });
+  function showFileName(name) { const el = $('#file-name'); el.textContent = `📎 ${name}`; el.classList.remove('hidden'); }
+}
+
+// ─── Live Recording ──────────────────────────────────────
+function setupRecording() {
+  const btn = $('#record-btn');
+  if (!btn) return;
+  btn.addEventListener('click', toggleRecording);
+}
+
+async function toggleRecording() {
+  const btn = $('#record-btn');
+  if (state.recording) {
+    state.mediaRecorder.stop();
+    state.recording = false;
+    btn.classList.remove('recording');
+    btn.textContent = '🔴 Start Recording';
+    clearInterval(state.recordTimer);
+    $('#record-status').textContent = 'Recording saved. Click Process to analyze.';
+    $('#record-timer').classList.add('hidden');
+  } else {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      state.mediaRecorder = new MediaRecorder(stream);
+      state.recordChunks = [];
+      state.mediaRecorder.ondataavailable = e => state.recordChunks.push(e.data);
+      state.mediaRecorder.onstop = () => { stream.getTracks().forEach(t => t.stop()); };
+      state.mediaRecorder.start();
+      state.recording = true;
+      btn.classList.add('recording');
+      btn.textContent = '⏹️ Stop Recording';
+      state.recordSeconds = 0;
+      $('#record-timer').classList.remove('hidden');
+      state.recordTimer = setInterval(() => {
+        state.recordSeconds++;
+        const m = Math.floor(state.recordSeconds / 60).toString().padStart(2, '0');
+        const s = (state.recordSeconds % 60).toString().padStart(2, '0');
+        $('#record-timer').textContent = `${m}:${s}`;
+      }, 1000);
+      $('#record-status').textContent = 'Recording in progress...';
+    } catch (err) {
+      toast('Microphone access denied: ' + err.message, 'error');
+    }
+  }
+}
+
+// ─── Process Button ──────────────────────────────────────
+function setupProcessButton() {
+  $('#process-btn').addEventListener('click', startProcessing);
+}
+
+async function startProcessing() {
+  const btn = $('#process-btn');
+  const formData = new FormData();
+  formData.append('language', state.language);
+  formData.append('note_style', state.noteStyle);
+
+  if (state.inputMode === 'url') {
+    const url = $('#video-url').value.trim();
+    if (!url) { toast('Please enter a YouTube URL', 'error'); return; }
+    formData.append('url', url);
+  } else if (state.inputMode === 'upload') {
+    const file = $('#file-input').files[0];
+    if (!file) { toast('Please select a file', 'error'); return; }
+    formData.append('file', file);
+  } else if (state.inputMode === 'record') {
+    if (!state.recordChunks.length) { toast('Please record something first', 'error'); return; }
+    const blob = new Blob(state.recordChunks, { type: 'audio/webm' });
+    formData.append('file', blob, 'recording.webm');
+  }
+
+  btn.disabled = true;
+  $('#btn-text').textContent = 'Processing...';
+  $('#btn-spinner').classList.remove('hidden');
+  showSection('processing-section');
+  ['error-section', 'results-section', 'chat-section', 'summary-section', 'toolbar-section', 'quiz-section', 'coach-section', 'reading-section'].forEach(hideSection);
+
+  try {
+    const res = await fetch('/api/process', { method: 'POST', body: formData });
+    if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Processing failed'); }
+    const data = await res.json();
+    state.jobId = data.job_id;
+    startPolling();
+  } catch (err) {
+    showError(err.message);
+    resetButton();
+  }
+}
+
+function resetButton() {
+  $('#process-btn').disabled = false;
+  $('#btn-text').textContent = '⚡ Process Video';
+  $('#btn-spinner').classList.add('hidden');
+}
+
+// ─── Polling ─────────────────────────────────────────────
+function startPolling() {
+  if (state.pollInterval) clearInterval(state.pollInterval);
+  state.pollInterval = setInterval(pollStatus, 1500);
+  pollStatus();
+}
+
+async function pollStatus() {
+  try {
+    const res = await fetch(`/api/status-poll/${state.jobId}`);
+    const status = await res.json();
+    updateProgress(status);
+    if (status.stage === 'completed') { clearInterval(state.pollInterval); await loadResults(); resetButton(); toast('Video processed successfully!', 'success'); }
+    else if (status.stage === 'failed') { clearInterval(state.pollInterval); showError(status.message || 'Processing failed'); resetButton(); toast('Processing failed', 'error'); }
+  } catch (_) {}
+}
+
+function updateProgress(status) {
+  const pct = Math.max(0, status.progress || 0);
+  $('#progress-bar').style.width = pct + '%';
+  $('#progress-percent').textContent = pct + '%';
+  $('#progress-label').textContent = status.message || 'Processing...';
+  const stageOrder = ['downloading', 'extracting_audio', 'transcribing', 'generating_notes', 'indexing_rag', 'analyzing'];
+  const currentIdx = stageOrder.indexOf(status.stage);
+  $$('.stage-chip').forEach(chip => {
+    const i = stageOrder.indexOf(chip.dataset.stage);
+    chip.classList.remove('active', 'done');
+    if (i < currentIdx) chip.classList.add('done');
+    else if (i === currentIdx) chip.classList.add('active');
+  });
+}
+
+// ─── Load Results ─────────────────────────────────────────
+async function loadResults() {
+  try {
+    const res = await fetch(`/api/results/${state.jobId}`);
+    const data = await res.json();
+    state.results = data;
+    renderResults(data);
+    hideSection('processing-section');
+    ['summary-section', 'toolbar-section', 'results-section', 'chat-section'].forEach(showSection);
+  } catch (err) {
+    showError('Failed to load results');
+  }
+}
+
+function renderResults(data) {
+  $('#results-title').textContent = `📄 ${data.title || 'Results'}`;
+  $('#meta-lang').textContent = data.language === 'hi' ? '🇮🇳 Hindi' : '🌐 English';
+  $('#sum-duration').textContent = data.duration || '--:--';
+  $('#sum-words').textContent = data.word_count ? data.word_count.toLocaleString() : '--';
+  const analytics = data.analytics || {};
+  const content = data.content_analysis || {};
+  if (analytics.speaking_pace) $('#sum-wpm').textContent = analytics.speaking_pace.average_wpm || '--';
+  if (analytics.difficulty) $('#sum-difficulty').textContent = analytics.difficulty.level || '--';
+  if (content.chapters) { $('#sum-chapters').textContent = content.chapters.length || '0'; $('#ch-count').textContent = content.chapters.length; }
+  if (analytics.meeting_effectiveness) $('#sum-effectiveness').textContent = analytics.meeting_effectiveness.grade || '--';
+  renderAutoTags(content.auto_tags || []);
+  $('#ts-count').textContent = (data.timestamps || []).length;
+  $('#act-count').textContent = (data.actions || []).length;
+  $('#con-count').textContent = (content.concepts || []).length;
+  renderNotes(data.notes);
+  renderTimestamps(data.timestamps || []);
+  renderActions(data.actions || []);
+  renderChapters(content.chapters || []);
+  renderAnalytics(analytics);
+  renderConcepts(content.concepts || []);
+  loadQuotes();
+}
+
+// ─── Render Functions ─────────────────────────────────────
+function renderAutoTags(tags) { $('#auto-tags-bar').innerHTML = tags.map(t => `<span class="auto-tag">#${t}</span>`).join(''); }
+
+function renderNotes(notes) {
+  if (!notes) { $('#notes-content').innerHTML = '<div class="empty-state"><span class="icon">📝</span><p>No notes generated</p></div>'; return; }
+  $('#notes-content').innerHTML = markdownToHtml(notes);
+}
+
+function renderTimestamps(timestamps) {
+  const c = $('#timestamps-list');
+  if (!timestamps.length) { c.innerHTML = '<div class="empty-state"><p>No timestamps found</p></div>'; return; }
+  c.innerHTML = timestamps.map(ts => `<div class="timestamp-item"><span class="timestamp-time">${ts.time || '--:--'}</span><span class="timestamp-text">${escapeHtml(ts.summary || '')}</span><span class="timestamp-importance importance-${ts.importance || 'medium'}">${ts.importance || 'medium'}</span></div>`).join('');
+}
+
+function renderActions(actions) {
+  const c = $('#actions-list');
+  if (!actions.length) { c.innerHTML = '<div class="empty-state"><p>No action items found</p></div>'; return; }
+  c.innerHTML = actions.map((a, i) => `<div class="action-item priority-${a.priority || 'medium'}"><div class="action-checkbox" data-idx="${i}" onclick="toggleAction(this)"></div><div class="action-details"><div class="action-task-text" id="action-text-${i}">${escapeHtml(a.task || '')}</div><div class="action-meta"><span class="action-tag">${a.category || 'todo'}</span><span class="timestamp-importance importance-${a.priority || 'medium'}">${a.priority || 'medium'}</span>${a.timestamp ? `<span class="timestamp-time" style="font-size:0.65rem">${a.timestamp}</span>` : ''}</div></div></div>`).join('');
+}
+
+function toggleAction(el) { el.classList.toggle('checked'); const t = $(`#action-text-${el.dataset.idx}`); if (t) t.classList.toggle('completed'); }
+
+function renderChapters(chapters) {
+  const c = $('#chapters-list');
+  if (!chapters.length) { c.innerHTML = '<div class="empty-state"><p>No chapters detected</p></div>'; return; }
+  c.innerHTML = chapters.map(ch => `<div class="chapter-item"><div class="chapter-number">${ch.chapter_number}</div><div class="chapter-details"><div class="chapter-title">${escapeHtml(ch.title)}</div><div class="chapter-meta"><span>🕐 ${ch.start_time} — ${ch.end_time}</span><span>📝 ${ch.word_count} words</span><span>📊 ${ch.segment_count} segments</span></div></div></div>`).join('');
+}
+
+function renderAnalytics(analytics) {
+  const grid = $('#analytics-grid');
+  let html = '';
+  if (analytics.meeting_effectiveness) {
+    const me = analytics.meeting_effectiveness;
+    html += `<div class="analytics-card"><div class="analytics-card-header"><span class="icon">🏆</span><h4>Meeting Effectiveness</h4></div><div class="score-ring grade-${(me.grade||'c').toLowerCase()}">${me.grade}</div><div class="analytics-stat"><span class="stat-label">Score</span><span class="stat-value">${me.score}/100</span></div>${Object.entries(me.criteria||{}).map(([k,v])=>`<div class="analytics-stat"><span class="stat-label">${k.replace('_',' ')}</span><span class="stat-value">${v.score}/${v.max}</span></div>`).join('')}<div style="margin-top:var(--space-md)">${(me.suggestions||[]).map(s=>`<div class="suggestion-item">${escapeHtml(s)}</div>`).join('')}</div></div>`;
+  }
+  if (analytics.speaking_pace) {
+    const sp = analytics.speaking_pace;
+    html += `<div class="analytics-card"><div class="analytics-card-header"><span class="icon">🎙️</span><h4>Speaking Pace</h4></div><div class="analytics-stat"><span class="stat-label">Average WPM</span><span class="stat-value">${sp.average_wpm}</span></div><div class="analytics-stat"><span class="stat-label">Pace</span><span class="stat-value">${sp.pace_label||'--'}</span></div>${sp.fastest_segment?`<div class="analytics-stat"><span class="stat-label">Fastest</span><span class="stat-value bad">${sp.fastest_segment.wpm} WPM</span></div>`:''}${sp.slowest_segment?`<div class="analytics-stat"><span class="stat-label">Slowest</span><span class="stat-value good">${sp.slowest_segment.wpm} WPM</span></div>`:''}${sp.pace_timeline?.length?`<div style="margin-top:var(--space-sm)"><span class="stat-label">Pace Over Time</span></div><div class="pace-chart">${sp.pace_timeline.map(p=>`<div class="pace-bar" style="height:${Math.max(4,(p.wpm/250)*60)}px" title="${p.wpm} WPM"></div>`).join('')}</div>`:''}</div>`;
+  }
+  if (analytics.filler_words) {
+    const fw = analytics.filler_words;
+    const maxC = Math.max(1, ...Object.values(fw.fillers || {}));
+    html += `<div class="analytics-card"><div class="analytics-card-header"><span class="icon">🔇</span><h4>Filler Words</h4></div><div class="analytics-stat"><span class="stat-label">Total</span><span class="stat-value ${fw.total_fillers>20?'bad':'good'}">${fw.total_fillers}</span></div><div class="analytics-stat"><span class="stat-label">Per Minute</span><span class="stat-value">${fw.filler_rate}</span></div><div class="analytics-stat"><span class="stat-label">Rating</span><span class="stat-value">${fw.filler_rate_label}</span></div><div style="margin-top:var(--space-md)">${Object.entries(fw.fillers||{}).slice(0,8).map(([w,c])=>`<div class="filler-bar-row"><span class="filler-word">${w}</span><div class="filler-bar" style="width:${(c/maxC)*150}px"></div><span class="filler-count">${c}</span></div>`).join('')}</div></div>`;
+  }
+  if (analytics.difficulty) {
+    const df = analytics.difficulty;
+    html += `<div class="analytics-card"><div class="analytics-card-header"><span class="icon">📊</span><h4>Difficulty Score</h4></div><div class="analytics-stat"><span class="stat-label">Level</span><span class="stat-value">${df.level}</span></div><div class="analytics-stat"><span class="stat-label">Score</span><span class="stat-value">${df.score}/10</span></div><div class="analytics-stat"><span class="stat-label">Words/Sentence</span><span class="stat-value">${df.avg_words_per_sentence}</span></div><div class="analytics-stat"><span class="stat-label">Unique Ratio</span><span class="stat-value">${(df.unique_word_ratio*100).toFixed(1)}%</span></div></div>`;
+  }
+  if (analytics.questions?.total_questions > 0) {
+    const qq = analytics.questions;
+    html += `<div class="analytics-card"><div class="analytics-card-header"><span class="icon">❓</span><h4>Questions (${qq.total_questions})</h4></div>${qq.questions.slice(0,10).map(q=>`<div class="question-item"><span class="q-time">${q.time}</span><span>${escapeHtml(q.text)}</span></div>`).join('')}</div>`;
+  }
+  grid.innerHTML = html || '<div class="empty-state"><p>No analytics available</p></div>';
+}
+
+function renderConcepts(concepts) {
+  const g = $('#concepts-grid');
+  if (!concepts.length) { g.innerHTML = '<div class="empty-state"><p>No concepts detected</p></div>'; return; }
+  g.innerHTML = concepts.map(c => `<div class="concept-card"><div class="concept-name">${escapeHtml(c.concept)} <span style="color:var(--text-muted);font-size:0.75rem">(${c.count}×)</span></div><div class="concept-context">"${escapeHtml(c.context)}"</div><div style="display:flex;justify-content:space-between;align-items:center"><a href="${c.wikipedia_url}" target="_blank" class="concept-link">📖 Wikipedia →</a><span style="font-size:0.7rem;color:var(--text-muted)">@ ${c.time}</span></div></div>`).join('');
+}
+
+// ─── Key Quotes ──────────────────────────────────────────
+async function loadQuotes() {
+  if (!state.jobId) return;
+  try {
+    const res = await fetch(`/api/quotes/${state.jobId}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    renderQuotes(data.quotes || []);
+  } catch (_) {}
+}
+
+function renderQuotes(quotes) {
+  const c = $('#quotes-list');
+  if (!c) return;
+  if (!quotes.length) { c.innerHTML = '<div class="empty-state"><span class="icon">💬</span><p>No key quotes extracted</p></div>'; $('#qt-count').textContent = '0'; return; }
+  $('#qt-count').textContent = quotes.length;
+  c.innerHTML = quotes.map((q, i) => `
+    <div class="quote-card">
+      <div class="quote-text">${escapeHtml(q.text || q)}</div>
+      <div class="quote-meta">
+        <span class="timestamp-time">${q.time || ''}</span>
+        <button class="quote-copy-btn" onclick="copyQuote(${i})">📋 Copy</button>
+      </div>
+    </div>`).join('');
+  window._quotes = quotes;
+}
+
+function copyQuote(i) {
+  const q = window._quotes?.[i];
+  if (!q) return;
+  navigator.clipboard.writeText(q.text || q).then(() => toast('Quote copied!', 'success'));
+}
+window.copyQuote = copyQuote;
+
+// ─── Result Tabs ─────────────────────────────────────────
+function setupResultTabs() {
+  document.addEventListener('click', e => {
+    if (e.target.closest('.result-tab')) {
+      const tab = e.target.closest('.result-tab'); const tabName = tab.dataset.tab;
+      $$('.result-tab').forEach(t => t.classList.remove('active'));
+      $$('.tab-panel').forEach(p => p.classList.remove('active'));
+      tab.classList.add('active');
+      $(`#panel-${tabName}`)?.classList.add('active');
+    }
+  });
+}
+
+// ─── Toolbar Buttons ──────────────────────────────────────
+function setupToolbar() {
+  $('#btn-pdf')?.addEventListener('click', exportPDF);
+  $('#btn-share')?.addEventListener('click', openShareModal);
+  $('#btn-email')?.addEventListener('click', () => openModal('email-modal'));
+  $('#btn-notion')?.addEventListener('click', openNotionModal);
+  $('#btn-tts')?.addEventListener('click', toggleTTS);
+  $('#btn-srt')?.addEventListener('click', downloadSRT);
+  $('#btn-quiz')?.addEventListener('click', loadQuiz);
+  $('#btn-coach')?.addEventListener('click', loadCoach);
+  $('#btn-reading')?.addEventListener('click', loadReadingList);
+  $('#btn-followup')?.addEventListener('click', loadFollowUp);
+  $('#btn-anki-export')?.addEventListener('click', exportAnki);
+  $('#btn-anki-export2')?.addEventListener('click', exportAnki);
+}
+
+// ─── PDF Export (Fixed) ───────────────────────────────────
+async function exportPDF() {
+  if (!state.jobId) return;
+  const btn = $('#btn-pdf');
+  btn.textContent = '⏳ Generating...';
+  try {
+    const res = await fetch(`/api/export/pdf/${state.jobId}`);
+    if (!res.ok) throw new Error('Export endpoint failed');
+    const data = await res.json();
+    const el = document.createElement('div');
+    el.innerHTML = data.html;
+    el.style.cssText = 'position:absolute;left:-9999px;top:-9999px;width:800px';
+    document.body.appendChild(el);
+
+    const tryPDF = () => new Promise((resolve, reject) => {
+      if (typeof html2pdf === 'undefined') { reject(new Error('html2pdf not loaded')); return; }
+      html2pdf().from(el).set({
+        margin: [12, 12, 12, 12],
+        filename: `${(data.title || 'videonotes').replace(/[^a-z0-9]/gi, '_')}.pdf`,
+        image: { type: 'jpeg', quality: 0.95 },
+        html2canvas: { scale: 2, useCORS: true, letterRendering: true },
+        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+      }).save().then(resolve).catch(reject);
+    });
+
+    // Retry up to 3 times if html2pdf isn't ready yet
+    for (let i = 0; i < 3; i++) {
+      try { await tryPDF(); break; }
+      catch (e) {
+        if (i === 2) {
+          // Final fallback: download HTML file
+          const blob = new Blob([data.html], { type: 'text/html' });
+          const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+          a.download = `${data.title || 'notes'}.html`; a.click();
+          toast('PDF library not available — downloaded as HTML instead', 'info');
+        } else { await new Promise(r => setTimeout(r, 500 * (i + 1))); }
+      }
+    }
+    document.body.removeChild(el);
+    btn.textContent = '✅ Downloaded!';
+    toast('PDF exported successfully!', 'success');
+  } catch (err) {
+    toast('PDF export failed: ' + err.message, 'error');
+  }
+  setTimeout(() => btn.textContent = '📄 PDF Export', 2000);
+}
+
+// ─── Share Link ───────────────────────────────────────────
+async function openShareModal() {
+  if (!state.jobId) { toast('Process a video first', 'error'); return; }
+  openModal('share-modal');
+  const input = $('#share-link-input');
+  input.value = 'Generating...';
+  try {
+    const res = await fetch(`/api/share/${state.jobId}`, { method: 'POST' });
+    const data = await res.json();
+    const url = `${window.location.origin}/share/${data.token}`;
+    input.value = url;
+  } catch {
+    input.value = 'Error generating link';
+  }
+}
+
+async function copyShareLink() {
+  const val = $('#share-link-input').value;
+  if (!val || val === 'Generating...') return;
+  await navigator.clipboard.writeText(val);
+  const btn = $('#copy-share-link-btn');
+  btn.textContent = '✅ Copied!';
+  setTimeout(() => btn.textContent = '📋 Copy', 2000);
+  toast('Share link copied to clipboard!', 'success');
+}
+window.copyShareLink = copyShareLink;
+
+// ─── Email ────────────────────────────────────────────────
+async function sendEmail() {
+  if (!state.jobId) return;
+  const email = $('#email-input').value.trim();
+  if (!email) { toast('Enter a valid email address', 'error'); return; }
+  try {
+    const fd = new FormData();
+    fd.append('to_email', email);
+    const res = await fetch(`/api/export/email/${state.jobId}`, { method: 'POST', body: fd });
+    const data = await res.json();
+    if (data.sent) {
+      toast('Notes sent to ' + email, 'success');
+      closeModal('email-modal');
+    } else {
+      toast('Email not configured on server (SMTP settings missing)', 'info');
+    }
+  } catch (err) {
+    toast('Email failed: ' + err.message, 'error');
+  }
+}
+window.sendEmail = sendEmail;
+
+// ─── Notion Export ────────────────────────────────────────
+function openNotionModal() {
+  if (!state.jobId) { toast('Process a video first', 'error'); return; }
+  // Restore saved credentials
+  const saved = JSON.parse(localStorage.getItem('vn_notion') || '{}');
+  if (saved.key) $('#notion-api-key').value = saved.key;
+  if (saved.db) $('#notion-db-id').value = saved.db;
+  openModal('notion-modal');
+}
+
+async function exportToNotion() {
+  const key = $('#notion-api-key').value.trim();
+  const dbId = $('#notion-db-id').value.trim();
+  if (!key || !dbId) { toast('Enter both Notion API key and Database ID', 'error'); return; }
+  localStorage.setItem('vn_notion', JSON.stringify({ key, db: dbId }));
+  if (!state.results) { toast('No results to export', 'error'); return; }
+  try {
+    const title = state.results.title || 'VideoNotes Export';
+    const notes = state.results.notes || '';
+    const body = {
+      parent: { database_id: dbId },
+      properties: { Name: { title: [{ text: { content: title } }] } },
+      children: [
+        { object: 'block', type: 'heading_1', heading_1: { rich_text: [{ text: { content: '📝 Notes' } }] } },
+        { object: 'block', type: 'paragraph', paragraph: { rich_text: [{ text: { content: notes.substring(0, 2000) } }] } },
+      ]
+    };
+    const res = await fetch('https://api.notion.com/v1/pages', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json', 'Notion-Version': '2022-06-28' },
+      body: JSON.stringify(body)
+    });
+    if (res.ok) {
+      toast('Exported to Notion! ✨', 'success');
+      closeModal('notion-modal');
+    } else {
+      const err = await res.json();
+      toast('Notion error: ' + (err.message || 'Check your API key'), 'error');
+    }
+  } catch (err) {
+    toast('Notion export failed: ' + err.message, 'error');
+  }
+}
+window.exportToNotion = exportToNotion;
+
+// ─── TTS (Text-to-Speech) ─────────────────────────────────
+function toggleTTS() {
+  if (speechSynthesis.speaking) {
+    speechSynthesis.cancel();
+    $('#btn-tts').textContent = '🔊 Read Aloud';
+    return;
+  }
+  const text = state.results?.notes || '';
+  if (!text) { toast('No notes to read', 'info'); return; }
+  const u = new SpeechSynthesisUtterance(text.substring(0, 5000));
+  u.rate = 1; u.pitch = 1;
+  u.onend = () => { $('#btn-tts').textContent = '🔊 Read Aloud'; };
+  speechSynthesis.speak(u);
+  $('#btn-tts').textContent = '⏹️ Stop Reading';
+}
+
+// ─── SRT Download ─────────────────────────────────────────
+async function downloadSRT() {
+  if (!state.jobId) return;
+  try {
+    const res = await fetch(`/api/subtitles/${state.jobId}?format=srt`);
+    const data = await res.json();
+    const blob = new Blob([data.content], { type: 'text/plain' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = data.filename; a.click();
+    toast('Subtitles downloaded!', 'success');
+  } catch (err) { toast('SRT download failed', 'error'); }
+}
+
+// ─── Quiz ──────────────────────────────────────────────────
+async function loadQuiz() {
+  if (!state.jobId) return;
+  const btn = $('#btn-quiz');
+  btn.textContent = '⏳ Generating...';
+  try {
+    const res = await fetch(`/api/quiz/${state.jobId}`);
+    const data = await res.json();
+    showSection('quiz-section');
+    let html = '';
+    if (data.questions?.length) {
+      html += '<h4 style="margin-bottom:var(--space-md);color:var(--text-primary)">📋 Questions</h4>';
+      data.questions.forEach((q, i) => {
+        html += `<div class="analytics-card" style="margin-bottom:var(--space-md)"><div class="analytics-card-header"><span class="icon">❓</span><h4>Q${i+1}: ${escapeHtml(q.question)}</h4></div>${(q.options||[]).map(o=>`<div class="analytics-stat"><span class="stat-label">${escapeHtml(o)}</span></div>`).join('')}<div class="analytics-stat"><span class="stat-label">Answer</span><span class="stat-value good">${escapeHtml(q.correct_answer)}</span></div>${q.explanation?`<div style="margin-top:var(--space-sm);font-size:0.8rem;color:var(--text-muted)">${escapeHtml(q.explanation)}</div>`:''}</div>`;
+      });
+    }
+    if (data.flashcards?.length) {
+      html += '<h4 style="margin:var(--space-lg) 0 var(--space-md);color:var(--text-primary)">🃏 Flashcards</h4>';
+      data.flashcards.forEach(f => {
+        html += `<div class="analytics-card" style="margin-bottom:var(--space-sm)"><div class="analytics-stat"><span class="stat-label">${escapeHtml(f.front)}</span><span class="stat-value">${escapeHtml(f.back)}</span></div></div>`;
+      });
+    }
+    $('#quiz-content').innerHTML = html || '<div class="empty-state"><p>Could not generate quiz</p></div>';
+    state._quizData = data;
+  } catch (err) { toast('Quiz generation failed', 'error'); }
+  btn.textContent = '🧠 Quiz';
+}
+
+// ─── Anki Export ──────────────────────────────────────────
+async function exportAnki() {
+  if (!state.jobId) return;
+  try {
+    const res = await fetch(`/api/quiz/${state.jobId}/export`);
+    const data = await res.json();
+    const blob = new Blob([data.csv], { type: 'text/csv' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = data.filename; a.click();
+    toast('Anki file downloaded!', 'success');
+  } catch (err) { toast('Anki export failed', 'error'); }
+}
+
+// ─── AI Coach ─────────────────────────────────────────────
+async function loadCoach() {
+  if (!state.jobId) return;
+  const btn = $('#btn-coach');
+  btn.textContent = '⏳ Analyzing...';
+  try {
+    const res = await fetch(`/api/coach/${state.jobId}`);
+    const data = await res.json();
+    showSection('coach-section');
+    let html = `<div class="score-ring grade-${(data.grade||'c').toLowerCase()}" style="margin-bottom:var(--space-lg)">${data.grade}</div>`;
+    if (Array.isArray(data.tips)) {
+      data.tips.forEach(t => {
+        const tip = t.tip || t;
+        const cat = t.category || 'general';
+        html += `<div class="analytics-card" style="margin-bottom:var(--space-sm)"><div class="analytics-stat"><span class="stat-label">${cat}</span><span class="stat-value">${escapeHtml(typeof tip === 'string' ? tip : JSON.stringify(tip))}</span></div></div>`;
+      });
+    }
+    $('#coach-content').innerHTML = html;
+  } catch (err) { toast('Coach failed: ' + err.message, 'error'); }
+  btn.textContent = '🎓 AI Coach';
+}
+
+// ─── Reading List ──────────────────────────────────────────
+async function loadReadingList() {
+  if (!state.jobId) return;
+  const btn = $('#btn-reading');
+  btn.textContent = '⏳ Loading...';
+  try {
+    const res = await fetch(`/api/reading-list/${state.jobId}`);
+    const data = await res.json();
+    showSection('reading-section');
+    const list = data.reading_list || [];
+    if (!list.length) {
+      $('#reading-content').innerHTML = '<div class="empty-state"><p>No reading suggestions generated</p></div>';
+    } else {
+      $('#reading-content').innerHTML = list.map(r => `<div class="analytics-card" style="margin-bottom:var(--space-sm)"><div class="analytics-card-header"><span class="icon">${r.type==='book'?'📕':r.type==='article'?'📰':r.type==='video'?'🎥':r.type==='course'?'🎓':'📄'}</span><h4>${escapeHtml(r.title)}</h4></div><div class="analytics-stat"><span class="stat-label">Author</span><span class="stat-value">${escapeHtml(r.author||'N/A')}</span></div><div class="analytics-stat"><span class="stat-label">Type</span><span class="stat-value">${r.type}</span></div>${r.relevance?`<div style="margin-top:var(--space-sm);font-size:0.8rem;color:var(--text-muted)">${escapeHtml(r.relevance)}</div>`:''}${r.url?`<a href="${r.url}" target="_blank" class="concept-link" style="display:block;margin-top:var(--space-sm)">🔗 View Resource →</a>`:''}</div>`).join('');
+    }
+  } catch (err) { toast('Reading list failed', 'error'); }
+  btn.textContent = '📚 Reading';
+}
+
+// ─── Follow-up Email ──────────────────────────────────────
+async function loadFollowUp() {
+  if (!state.jobId) return;
+  try {
+    const res = await fetch(`/api/export/followup/${state.jobId}`);
+    const data = await res.json();
+    const email = data.email_draft;
+    await navigator.clipboard.writeText(email);
+    toast('Follow-up email draft copied to clipboard!', 'success');
+  } catch (err) { toast('Follow-up failed', 'error'); }
+}
+
+// ─── Chat ─────────────────────────────────────────────────
+function setupChat() {
+  const input = $('#chat-input'); const sendBtn = $('#chat-send-btn');
+  if (!input || !sendBtn) return;
+  sendBtn.addEventListener('click', sendChatMessage);
+  input.addEventListener('keypress', e => { if (e.key === 'Enter') sendChatMessage(); });
+  $$('.chat-lang-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      $$('.chat-lang-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.chatLanguage = btn.dataset.lang;
+    });
+  });
+}
+
+async function sendChatMessage() {
+  const input = $('#chat-input'); const q = input.value.trim();
+  if (!q || !state.jobId) return;
+  input.value = '';
+  appendChat('user', q);
+  try {
+    const res = await fetch(`/api/chat/${state.jobId}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q, language: state.chatLanguage }) });
+    if (!res.ok) { const err = await res.json(); throw new Error(JSON.stringify(err.detail || 'Chat request failed')); }
+    const data = await res.json();
+    appendChat('assistant', data.answer || 'No answer available');
+    if (data.sources?.length) { appendChat('assistant', `📍 Sources: ${data.sources.map(s=>`<span class="timestamp-time" style="font-size:0.65rem">${s.time_range}</span>`).join(' ')}`, true); }
+  } catch (err) { appendChat('assistant', '⚠️ Error: ' + err.message); }
+}
+
+function appendChat(role, text, isHtml = false) {
+  const c = $('#chat-messages'); const b = document.createElement('div');
+  b.className = `chat-bubble ${role}`;
+  if (isHtml) b.innerHTML = text; else b.textContent = text;
+  c.appendChild(b); c.scrollTop = c.scrollHeight;
+}
+
+// ─── Export Bar ───────────────────────────────────────────
+function setupExport() {
+  $('#export-md-btn')?.addEventListener('click', exportMarkdown);
+  $('#export-copy-btn')?.addEventListener('click', copyToClipboard);
+}
+
+async function exportMarkdown() {
+  if (!state.jobId) return;
+  try {
+    const res = await fetch(`/api/export/${state.jobId}`); const data = await res.json();
+    const blob = new Blob([data.markdown], { type: 'text/markdown' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = data.filename || 'notes.md'; a.click();
+    toast('Markdown exported!', 'success');
+  } catch (err) { toast('Export failed', 'error'); }
+}
+
+async function copyToClipboard() {
+  if (!state.jobId) return;
+  try {
+    const res = await fetch(`/api/export/${state.jobId}`); const data = await res.json();
+    await navigator.clipboard.writeText(data.markdown);
+    const btn = $('#export-copy-btn'); btn.textContent = '✅ Copied!';
+    setTimeout(() => btn.textContent = '📄 Copy to Clipboard', 2000);
+    toast('Copied to clipboard!', 'success');
+  } catch (err) { toast('Copy failed', 'error'); }
+}
+
+// ─── Keyboard Shortcuts ───────────────────────────────────
+function setupKeyboardShortcuts() {
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey) {
+      if (e.key === 'Enter') { e.preventDefault(); startProcessing(); }
+      if (e.key === 'e') { e.preventDefault(); exportMarkdown(); }
+      if (e.key === 'd') { e.preventDefault(); $('#theme-toggle')?.click(); }
+      if (e.key === 's') { e.preventDefault(); openShareModal(); }
+    }
+    if (e.key === 'Escape') {
+      ['share-modal', 'email-modal', 'notion-modal'].forEach(closeModal);
+    }
+  });
+}
+
+// ─── Helpers ──────────────────────────────────────────────
+function showSection(id) { $(`#${id}`)?.classList.remove('hidden'); }
+function hideSection(id) { $(`#${id}`)?.classList.add('hidden'); }
+function showError(msg) { $('#error-text').textContent = msg; showSection('error-section'); hideSection('processing-section'); }
+function formatTime(s) { return `${Math.floor(s/60)}:${Math.floor(s%60).toString().padStart(2,'0')}`; }
+function escapeHtml(str) { const d = document.createElement('div'); d.textContent = str || ''; return d.innerHTML; }
+function markdownToHtml(md) {
+  if (!md) return '';
+  return md
+    .replace(/^### (.+)$/gm, '<h3>$1</h3>').replace(/^## (.+)$/gm, '<h2>$1</h2>').replace(/^# (.+)$/gm, '<h1>$1</h1>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\*(.+?)\*/g, '<em>$1</em>')
+    .replace(/^- (.+)$/gm, '<li>$1</li>').replace(/(<li>.*<\/li>\n?)+/gs, '<ul>$&</ul>')
+    .replace(/^---$/gm, '<hr>').replace(/\n\n/g, '</p><p>').replace(/\n/g, '<br>');
+}

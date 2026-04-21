@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>History — VideoNotes AI</title>
+  <meta name="description" content="Browse all your past processed videos.">
+  <link rel="stylesheet" href="/static/index.css?v=3">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+</head>
+<body>
+  <div class="mesh-bg">
+    <div class="blob blob-1"></div><div class="blob blob-2"></div>
+    <div class="blob blob-3"></div><div class="blob blob-4"></div>
+  </div>
+  <div id="toast-container" class="toast-container"></div>
+
+  <nav class="app-nav">
+    <div class="nav-inner">
+      <a href="/" class="nav-logo">
+        <div class="nav-logo-icon">🎬</div>
+        <span class="nav-logo-text">VideoNotes AI</span>
+      </a>
+      <div class="nav-links">
+        <a href="/app" class="nav-link" id="nav-app">⚡ App</a>
+        <a href="/history" class="nav-link active" id="nav-history">📚 History</a>
+      </div>
+      <div class="nav-actions">
+        <button class="theme-toggle" id="theme-toggle">🌙</button>
+      </div>
+    </div>
+  </nav>
+
+  <div class="app-container">
+    <div class="history-header">
+      <div>
+        <h2 style="font-size:2rem;font-family:'Outfit';margin-bottom:4px">📚 Video History</h2>
+        <p style="color:var(--text-muted);font-size:0.95rem" id="history-count">Loading...</p>
+      </div>
+      <div style="display:flex;gap:var(--space-md);align-items:center;flex-wrap:wrap">
+        <input type="text" class="history-search" id="history-search" placeholder="🔍 Search by title...">
+        <a href="/app"><button class="process-btn" style="padding:14px 28px;font-size:1rem">⚡ New Video</button></a>
+      </div>
+    </div>
+
+    <div class="history-grid" id="history-grid">
+      <div class="empty-state" style="grid-column:1/-1">
+        <span class="icon">⏳</span>
+        <p>Loading your video history...</p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Theme
+    const saved = localStorage.getItem('vn_theme') || 'dark';
+    if (saved === 'light') document.documentElement.setAttribute('data-theme', 'light');
+    const themeBtn = document.getElementById('theme-toggle');
+    themeBtn.textContent = saved === 'light' ? '☀️' : '🌙';
+    themeBtn.addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme');
+      if (cur === 'light') { document.documentElement.removeAttribute('data-theme'); themeBtn.textContent = '🌙'; localStorage.setItem('vn_theme', 'dark'); }
+      else { document.documentElement.setAttribute('data-theme', 'light'); themeBtn.textContent = '☀️'; localStorage.setItem('vn_theme', 'light'); }
+    });
+
+    // Toast
+    function toast(msg, type = 'info') {
+      const icons = { success: '✅', error: '❌', info: 'ℹ️' };
+      const el = document.createElement('div');
+      el.className = `toast toast-${type}`;
+      el.innerHTML = `<span class="toast-icon">${icons[type]}</span><span class="toast-msg">${msg}</span><button class="toast-close" onclick="this.parentElement.remove()">✕</button>`;
+      document.getElementById('toast-container').appendChild(el);
+      setTimeout(() => { el.classList.add('toast-out'); setTimeout(() => el.remove(), 300); }, 4000);
+    }
+
+    let allJobs = [];
+
+    async function loadHistory() {
+      try {
+        const res = await fetch('/api/db/jobs?limit=100');
+        const data = await res.json();
+        allJobs = data.jobs || data || [];
+        renderGrid(allJobs);
+        document.getElementById('history-count').textContent = `${allJobs.length} video${allJobs.length !== 1 ? 's' : ''} processed`;
+      } catch (e) {
+        document.getElementById('history-grid').innerHTML = '<div class="empty-state" style="grid-column:1/-1"><span class="icon">❌</span><p>Failed to load history</p></div>';
+      }
+    }
+
+    function renderGrid(jobs) {
+      const grid = document.getElementById('history-grid');
+      if (!jobs.length) {
+        grid.innerHTML = '<div class="history-empty" style="grid-column:1/-1"><span class="icon">🎬</span><p>No videos processed yet.</p><a href="/app"><button class="process-btn" style="margin-top:16px;padding:14px 32px;font-size:1rem">⚡ Process First Video</button></a></div>';
+        return;
+      }
+      grid.innerHTML = jobs.map(j => {
+        const result = j.result_json || {};
+        const title = result.title || j.title || 'Untitled Video';
+        const date = j.created_at ? new Date(j.created_at).toLocaleDateString() : '';
+        const duration = result.duration || '';
+        const lang = result.language === 'hi' ? '🇮🇳 Hindi' : '🌐 English';
+        const words = result.word_count ? `${(result.word_count/1000).toFixed(1)}k words` : '';
+        const videoId = extractYouTubeId(j.url || '');
+        const thumb = videoId ? `https://img.youtube.com/vi/${videoId}/mqdefault.jpg` : '';
+        return `
+          <div class="history-card" onclick="openJob('${j.job_id}')">
+            <div class="history-thumb">
+              ${thumb ? `<img src="${thumb}" alt="${title}" onerror="this.style.display='none'">` : `<div class="history-thumb-placeholder">🎬</div>`}
+            </div>
+            <div class="history-info">
+              <div class="history-title">${escHtml(title)}</div>
+              <div class="history-meta">
+                ${date ? `<span class="history-badge">📅 ${date}</span>` : ''}
+                ${duration ? `<span class="history-badge">⏱️ ${duration}</span>` : ''}
+                ${words ? `<span class="history-badge">📝 ${words}</span>` : ''}
+                <span class="history-badge">${lang}</span>
+              </div>
+            </div>
+            <button class="history-delete" onclick="deleteJob(event,'${j.job_id}')">🗑️</button>
+          </div>`;
+      }).join('');
+    }
+
+    function extractYouTubeId(url) {
+      const m = url.match(/(?:v=|\/v\/|youtu\.be\/|\/embed\/|\/shorts\/)([A-Za-z0-9_-]{11})/);
+      return m ? m[1] : null;
+    }
+
+    function openJob(jobId) {
+      window.location.href = `/app?job=${jobId}`;
+    }
+
+    async function deleteJob(e, jobId) {
+      e.stopPropagation();
+      if (!confirm('Delete this job? This cannot be undone.')) return;
+      try {
+        await fetch(`/api/db/jobs/${jobId}`, { method: 'DELETE' });
+        allJobs = allJobs.filter(j => j.job_id !== jobId);
+        renderGrid(allJobs);
+        document.getElementById('history-count').textContent = `${allJobs.length} videos processed`;
+        toast('Job deleted', 'success');
+      } catch { toast('Delete failed', 'error'); }
+    }
+
+    function escHtml(str) { const d = document.createElement('div'); d.textContent = str || ''; return d.innerHTML; }
+
+    document.getElementById('history-search').addEventListener('input', (e) => {
+      const q = e.target.value.toLowerCase();
+      const filtered = allJobs.filter(j => {
+        const title = (j.result_json?.title || j.title || '').toLowerCase();
+        return title.includes(q) || (j.url || '').toLowerCase().includes(q);
+      });
+      renderGrid(filtered);
+    });
+
+    loadHistory();
+  </script>
+</body>
+</html>
