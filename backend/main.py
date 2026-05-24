@@ -11,6 +11,21 @@ os.environ["SSL_CERT_FILE"] = certifi.where()
 os.environ["REQUESTS_CA_BUNDLE"] = certifi.where()
 ssl._create_default_https_context = ssl.create_default_context
 
+# ── Make imageio_ffmpeg's bundled binary discoverable as "ffmpeg" ──────────
+# yt-dlp, openai-whisper, pydub etc. all call "ffmpeg" by name.
+# imageio_ffmpeg ships a binary but with a versioned filename. We create a
+# temporary symlink so any subprocess can find it as plain "ffmpeg".
+import tempfile, shutil, pathlib
+import imageio_ffmpeg as _iio_ffmpeg
+_ffmpeg_real = _iio_ffmpeg.get_ffmpeg_exe()
+_ffmpeg_bin_dir = pathlib.Path(tempfile.gettempdir()) / "videonotes_ffmpeg_bin"
+_ffmpeg_bin_dir.mkdir(exist_ok=True)
+_ffmpeg_link = _ffmpeg_bin_dir / "ffmpeg"
+if not _ffmpeg_link.exists():
+    _ffmpeg_link.symlink_to(_ffmpeg_real)
+os.environ["PATH"] = str(_ffmpeg_bin_dir) + os.pathsep + os.environ.get("PATH", "")
+# ───────────────────────────────────────────────────────────────────────────
+
 import asyncio
 import json
 import logging

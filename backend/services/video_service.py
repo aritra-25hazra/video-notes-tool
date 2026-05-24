@@ -1,6 +1,8 @@
 """Video download and audio extraction service."""
 import os
 import re
+import sys
+import shutil
 import subprocess
 import logging
 from pathlib import Path
@@ -10,6 +12,26 @@ import imageio_ffmpeg
 
 logger = logging.getLogger(__name__)
 FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
+
+# Auto-discover yt-dlp — works even when not in PATH (e.g. Mac Python 3.9 user install)
+def _find_ytdlp() -> str:
+    # 1. Check PATH first
+    found = shutil.which("yt-dlp")
+    if found:
+        return found
+    # 2. Check same bin dir as current Python interpreter
+    bin_dir = Path(sys.executable).parent
+    candidate = bin_dir / "yt-dlp"
+    if candidate.exists():
+        return str(candidate)
+    # 3. Common Mac user-install location
+    user_bin = Path.home() / "Library" / "Python" / f"{sys.version_info.major}.{sys.version_info.minor}" / "bin" / "yt-dlp"
+    if user_bin.exists():
+        return str(user_bin)
+    return "yt-dlp"  # fallback — will raise clear error if missing
+
+YTDLP_PATH = _find_ytdlp()
+logger.info(f"yt-dlp resolved to: {YTDLP_PATH}")
 
 
 def extract_video_id(url: str) -> Optional[str]:
@@ -97,7 +119,7 @@ async def download_youtube_audio(url: str, output_dir: Path) -> Path:
     logger.info(f"Downloading audio from: {url}")
 
     cmd = [
-        "yt-dlp",
+        YTDLP_PATH,
         "--rm-cache-dir",
         "--extractor-args", "youtube:player_client=android,ios,tv;player_skip=web,mweb",
         "--ffmpeg-location", FFMPEG_PATH,
@@ -180,7 +202,7 @@ async def convert_to_wav(input_path: Path, output_path: Path) -> Path:
 async def get_video_info(url: str) -> dict:
     """Get video metadata (title, duration) from URL."""
     cmd = [
-        "yt-dlp",
+        YTDLP_PATH,
         "--rm-cache-dir",
         "--extractor-args", "youtube:player_client=android,ios,tv;player_skip=web,mweb",
         "--dump-json",
