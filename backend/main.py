@@ -34,13 +34,17 @@ from pathlib import Path
 from typing import Optional
 import time
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
+from fastapi import (
+    Depends, FastAPI, UploadFile, File, Form, HTTPException, Request,
+    WebSocket, WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from sse_starlette.sse import EventSourceResponse
 
 from config import settings
+import languages
 from models import (
     Language, ProcessingStage, ProcessRequest,
     ProcessingStatus, ChatMessage, ChatResponse,
@@ -48,6 +52,9 @@ from models import (
 from services import video_service, transcription, llm_processor, rag_service
 from services import analytics_service, content_service
 import database as db
+import security
+from security import current_user, require_admin, owner_of
+from services import auth_service
 
 # ─── Logging ───────────────────────────────────────────────────────
 logging.basicConfig(
@@ -63,13 +70,30 @@ app = FastAPI(
     version="1.0.0",
 )
 
+# Not "*": with allow_credentials, Starlette echoes back whatever Origin sent
+# the session cookie, which would let any website read a signed-in user's
+# notes. The bundled frontend is same-origin; the browser extension sends an
+# API key (no cookie) and its host permission already exempts it from CORS.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins,
+    allow_origin_regex=r"^chrome-extension://[a-p]{32}$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    """Attach the caller to request.state.user; refuse private routes without one."""
+    if request.method == "OPTIONS":
+        return await call_next(request)  # CORS preflights never carry credentials
+    request.state.user = security.resolve_user(request)
+    if request.state.user is None and not security.is_public(request.method, request.url.path):
+        return JSONResponse({"detail": "Login required"}, status_code=401)
+    return await call_next(request)
+
 
 @app.middleware("http")
 async def audit_log_middleware(request: Request, call_next):
@@ -96,6 +120,29 @@ db.init_db()
 
 # ─── In-memory job store ───────────────────────────────────────────
 jobs: dict[str, dict] = {}
+
+
+def require_job(job_id: str, request: Request) -> dict:
+    """Dependency for every /{job_id} route: the caller must own the job.
+
+    Someone else's job answers 404, exactly like a missing one, so job ids
+    cannot be probed. In single-user mode (AUTH_DISABLED) everything passes
+    and the route reports its own 404s.
+    """
+    user = current_user(request)
+    if user.get("local"):
+        return user
+    mem = jobs.get(job_id)
+    if mem is not None:
+        exists, owner = True, mem.get("user_id")
+    else:
+        exists, owner = db.get_job_owner(job_id)
+    if not exists or not security.may_access(user, owner):
+        raise HTTPException(404, "Job not found")
+    return user
+
+
+JobAccess = [Depends(require_job)]
 
 # ─── Stages with progress mapping ─────────────────────────────────
 STAGE_PROGRESS = {
@@ -149,6 +196,13 @@ def update_job(job_id: str, stage: ProcessingStage, extra_msg: str = ""):
 async def startup_event():
     """Start enterprise background engines."""
     logger.info("Starting up Enterprise services...")
+    if settings.auth_disabled:
+        logger.warning("AUTH_DISABLED is set: no login required, all data visible to every caller")
+    else:
+        try:
+            auth_service.claim_orphans_for_admin()
+        except Exception as e:
+            logger.error(f"Could not assign ownerless jobs to the admin: {e}")
     asyncio.create_task(_retention_engine_loop())
 
 async def _retention_engine_loop():
@@ -183,6 +237,7 @@ async def process_video(
     language: str = Form("en"),
     note_style: str = Form("standard"),
     file: Optional[UploadFile] = File(None),
+    user: dict = Depends(current_user),
 ):
     """Start processing a video (URL or file upload)."""
     if not url and not file:
@@ -198,7 +253,7 @@ async def process_video(
     job_dir = settings.jobs_dir / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
 
-    lang = Language.HINDI if language == "hi" else Language.ENGLISH
+    lang = Language.coerce(language)
 
     jobs[job_id] = {
         "status": None,
@@ -207,6 +262,7 @@ async def process_video(
         "language": lang.value,
         "note_style": note_style,
         "url": url,
+        "user_id": owner_of(user),
     }
     update_job(job_id, ProcessingStage.QUEUED)
 
@@ -216,7 +272,7 @@ async def process_video(
     return {"job_id": job_id, "message": "Processing started"}
 
 
-@app.get("/api/status/{job_id}")
+@app.get("/api/status/{job_id}", dependencies=JobAccess)
 async def get_status_sse(job_id: str):
     """SSE endpoint for real-time progress updates."""
     if job_id not in jobs:
@@ -243,7 +299,7 @@ async def get_status_sse(job_id: str):
     return EventSourceResponse(event_generator())
 
 
-@app.get("/api/status-poll/{job_id}")
+@app.get("/api/status-poll/{job_id}", dependencies=JobAccess)
 async def get_status_poll(job_id: str):
     """Polling endpoint for status (fallback for SSE issues)."""
     if job_id not in jobs:
@@ -251,7 +307,7 @@ async def get_status_poll(job_id: str):
     return jobs[job_id].get("status", {})
 
 
-@app.get("/api/results/{job_id}")
+@app.get("/api/results/{job_id}", dependencies=JobAccess)
 async def get_results(job_id: str):
     """Get processed results for a job."""
     if job_id not in jobs:
@@ -268,14 +324,15 @@ async def get_results(job_id: str):
     return result
 
 
-@app.post("/api/chat/{job_id}")
+@app.post("/api/chat/{job_id}", dependencies=JobAccess)
 async def chat_with_video(job_id: str, message: ChatMessage):
     """RAG-based Q&A over the video content."""
-    if job_id not in jobs:
+    if job_id in jobs:
+        if not jobs[job_id].get("result"):
+            raise HTTPException(400, "Video hasn't been processed yet")
+    elif not db.get_job(job_id):
+        # Older jobs survive restarts in the DB; their RAG index persists on disk
         raise HTTPException(404, "Job not found")
-
-    if not jobs[job_id].get("result"):
-        raise HTTPException(400, "Video hasn't been processed yet")
 
     # Query RAG index
     relevant_chunks = await rag_service.query_transcript(
@@ -288,14 +345,16 @@ async def chat_with_video(job_id: str, message: ChatMessage):
             sources=[],
         )
 
-    # Build context from retrieved chunks
+    # Build numbered, timestamped context so the model can cite moments
     context_parts = []
     sources = []
-    for chunk in relevant_chunks:
-        context_parts.append(f"[{chunk['time_range']}] {chunk['text']}")
+    for i, chunk in enumerate(relevant_chunks, start=1):
+        start_ts = transcription.format_timestamp(chunk.get("start", 0))
+        context_parts.append(f"Excerpt {i} [{start_ts}]: {chunk['text']}")
         sources.append({
             "text": chunk["text"][:200],
             "time_range": chunk["time_range"],
+            "start": chunk.get("start", 0),
         })
 
     context = "\n\n".join(context_parts)
@@ -308,13 +367,14 @@ async def chat_with_video(job_id: str, message: ChatMessage):
     return ChatResponse(answer=answer, sources=sources)
 
 
-@app.get("/api/export/{job_id}")
+@app.get("/api/export/{job_id}", dependencies=JobAccess)
 async def export_markdown(job_id: str):
-    """Export results as Markdown."""
-    if job_id not in jobs:
-        raise HTTPException(404, "Job not found")
+    """Export results as Markdown.
 
-    result = jobs[job_id].get("result")
+    Reads through to disk/DB so exports keep working after a restart, when the
+    in-memory job store is empty.
+    """
+    result = _load_result_any(job_id)
     if not result:
         raise HTTPException(400, "No results available")
 
@@ -331,17 +391,23 @@ async def _process_pipeline(
     language: Language,
     job_dir: Path,
     note_style: str = "standard",
+    pretranscript: Optional[dict] = None,
+    live_title: Optional[str] = None,
 ):
     """Main processing pipeline — runs as background task."""
     try:
         audio_path = None
         video_title = "Uploaded Video"
+        video_source_path = None
 
         # Step 1: Get video info + transcript
-        transcript_data = None
+        # A live session hands us a finished transcript, so acquisition is skipped.
+        transcript_data = pretranscript
+        if transcript_data is not None:
+            video_title = live_title or "Live Recording"
         IS_CLOUD = bool(os.environ.get("SPACE_ID") or os.environ.get("HF_SPACE_ID"))
 
-        if url:
+        if url and transcript_data is None:
             update_job(job_id, ProcessingStage.DOWNLOADING)
 
             video_id = video_service.extract_video_id(url)
@@ -375,11 +441,13 @@ async def _process_pipeline(
                 update_job(job_id, ProcessingStage.DOWNLOADING, "(downloading audio)")
                 audio_path = await video_service.download_youtube_audio(url, job_dir)
 
-        elif file:
+        elif file and transcript_data is None:
             update_job(job_id, ProcessingStage.DOWNLOADING, "(saving upload)")
-            upload_path = job_dir / file.filename
+            upload_path = job_dir / Path(file.filename or "upload.mp4").name
             content = await file.read()
             upload_path.write_bytes(content)
+            # Keep the source video around — slides OCR and highlight reels need it
+            video_source_path = upload_path
 
             update_job(job_id, ProcessingStage.EXTRACTING_AUDIO)
             audio_path = await video_service.extract_audio_from_file(
@@ -416,9 +484,14 @@ async def _process_pipeline(
         timestamps = llm_result["timestamps"]
         actions = llm_result["actions"]
 
-        # Step 4: Index for RAG
+        # Step 4: Index for RAG (per-video collection + shared library)
         update_job(job_id, ProcessingStage.INDEXING_RAG)
         await rag_service.index_transcript(job_id, segments)
+        try:
+            from services import global_search_service
+            await global_search_service.index_globally(job_id, video_title, segments)
+        except Exception as e:
+            logger.warning(f"[{job_id}] Global library indexing skipped: {e}")
 
         # Step 5: Run deep analytics & content analysis
         update_job(job_id, ProcessingStage.ANALYZING)
@@ -432,11 +505,12 @@ async def _process_pipeline(
             None, content_service.run_full_content_analysis, segments
         )
 
-        # Step 6: Translate if Hindi
-        if language == Language.HINDI:
-            update_job(job_id, ProcessingStage.TRANSLATING)
+        # Step 6: Translate whenever the target language isn't English
+        if language != Language.ENGLISH:
+            update_job(job_id, ProcessingStage.TRANSLATING,
+                       f"(translating to {languages.get_name(language.value)})")
             translated = await llm_processor.translate_content(
-                {"notes": notes}, "hi"
+                {"notes": notes}, language.value
             )
             notes = translated["notes"]
 
@@ -449,6 +523,7 @@ async def _process_pipeline(
         # Save results
         result = {
             "job_id": job_id,
+            "url": url or "",
             "title": video_title,
             "summary": notes[:500] if notes else "",
             "notes": notes,
@@ -459,6 +534,7 @@ async def _process_pipeline(
             "word_count": len(full_text.split()),
             "analytics": analytics_data,
             "content_analysis": content_data,
+            "video_path": str(video_source_path) if video_source_path else "",
         }
 
         jobs[job_id]["result"] = result
@@ -479,6 +555,7 @@ async def _process_pipeline(
             analytics=analytics_data,
             content=content_data,
             transcript=full_text,
+            user_id=jobs[job_id].get("user_id"),
         )
 
         update_job(job_id, ProcessingStage.COMPLETED)
@@ -523,12 +600,13 @@ def _build_markdown_export(result: dict) -> str:
 # ─── History & Dashboard API ──────────────────────────────────────
 
 @app.get("/api/history")
-async def get_history(folder: str = "all", limit: int = 50, offset: int = 0):
-    """Get all processed videos."""
-    return {"jobs": db.get_all_jobs(folder, limit, offset)}
+async def get_history(folder: str = "all", limit: int = 50, offset: int = 0,
+                      user: dict = Depends(current_user)):
+    """Get the caller's processed videos."""
+    return {"jobs": db.get_all_jobs(folder, limit, offset, user_id=owner_of(user))}
 
 
-@app.get("/api/history/{job_id}")
+@app.get("/api/history/{job_id}", dependencies=JobAccess)
 async def get_history_job(job_id: str):
     """Get a single historical job with full data."""
     job = db.get_job(job_id)
@@ -538,46 +616,48 @@ async def get_history_job(job_id: str):
     if isinstance(result, dict):
         result["analytics"] = job.get("analytics_json", {})
         result["content_analysis"] = job.get("content_json", {})
+        if not result.get("url"):
+            result["url"] = job.get("url", "")
     return result
 
 
 @app.get("/api/search")
-async def search_videos(q: str, limit: int = 20):
-    """Full-text search across all video transcripts and notes."""
+async def search_videos(q: str, limit: int = 20, user: dict = Depends(current_user)):
+    """Full-text search across the caller's video transcripts and notes."""
     if not q.strip():
         return {"results": []}
-    return {"results": db.search_jobs(q, limit)}
+    return {"results": db.search_jobs(q, limit, user_id=owner_of(user))}
 
 
 @app.get("/api/tags")
-async def get_tags():
-    return {"tags": db.get_all_tags()}
+async def get_tags(user: dict = Depends(current_user)):
+    return {"tags": db.get_all_tags(user_id=owner_of(user))}
 
 
-@app.post("/api/tags/{job_id}")
+@app.post("/api/tags/{job_id}", dependencies=JobAccess)
 async def add_tag(job_id: str, tag: str):
     db.add_tag(job_id, tag)
     return {"ok": True}
 
 
-@app.delete("/api/tags/{job_id}")
+@app.delete("/api/tags/{job_id}", dependencies=JobAccess)
 async def remove_tag(job_id: str, tag: str):
     db.remove_tag(job_id, tag)
     return {"ok": True}
 
 
 @app.get("/api/folders")
-async def get_folders():
-    return {"folders": db.get_all_folders()}
+async def get_folders(user: dict = Depends(current_user)):
+    return {"folders": db.get_all_folders(user_id=owner_of(user))}
 
 
-@app.post("/api/folders/{job_id}")
+@app.post("/api/folders/{job_id}", dependencies=JobAccess)
 async def move_job(job_id: str, folder: str):
     db.move_to_folder(job_id, folder)
     return {"ok": True}
 
 
-@app.delete("/api/jobs/{job_id}")
+@app.delete("/api/jobs/{job_id}", dependencies=JobAccess)
 async def delete_job(job_id: str):
     db.delete_job(job_id)
     if job_id in jobs:
@@ -586,13 +666,13 @@ async def delete_job(job_id: str):
 
 
 @app.get("/api/stats")
-async def get_stats():
-    return db.get_stats()
+async def get_stats(user: dict = Depends(current_user)):
+    return db.get_stats(user_id=owner_of(user))
 
 
 # ─── Phase 4-5: Quiz, Subtitles, Speakers ─────────────────────────
 
-@app.get("/api/quiz/{job_id}")
+@app.get("/api/quiz/{job_id}", dependencies=JobAccess)
 async def generate_quiz(job_id: str, num_questions: int = 10):
     """Generate quiz questions from video content."""
     from services import quiz_service
@@ -613,7 +693,7 @@ async def generate_quiz(job_id: str, num_questions: int = 10):
     return quiz
 
 
-@app.get("/api/quiz/{job_id}/export")
+@app.get("/api/quiz/{job_id}/export", dependencies=JobAccess)
 async def export_quiz_anki(job_id: str):
     """Export flashcards as Anki-importable CSV."""
     from services import quiz_service
@@ -627,7 +707,7 @@ async def export_quiz_anki(job_id: str):
     })
 
 
-@app.get("/api/subtitles/{job_id}")
+@app.get("/api/subtitles/{job_id}", dependencies=JobAccess)
 async def get_subtitles(job_id: str, format: str = "srt"):
     """Generate SRT or VTT subtitles from transcript."""
     from services import subtitle_service
@@ -665,7 +745,7 @@ async def get_subtitles(job_id: str, format: str = "srt"):
     })
 
 
-@app.get("/api/speakers/{job_id}")
+@app.get("/api/speakers/{job_id}", dependencies=JobAccess)
 async def get_speaker_analysis(job_id: str):
     """Analyze speaker patterns and talk time."""
     from services import speaker_service
@@ -690,36 +770,93 @@ async def get_speaker_analysis(job_id: str):
 
 # ─── Auth Endpoints ───────────────────────────────────────────────
 
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+@app.get("/api/auth/me")
+async def auth_me(request: Request):
+    """Who is signed in. 401 means show the login screen."""
+    if settings.auth_disabled:
+        return {"auth_disabled": True, "user": {"id": None, "username": "local", "role": "admin"}}
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise HTTPException(401, "Not signed in")
+    return {"auth_disabled": False,
+            "user": {"id": user["user_id"], "username": user["username"], "role": user["role"]}}
+
+
 @app.post("/api/auth/register")
-async def register(username: str = Form(...), password: str = Form(...), email: str = Form(None)):
-    from services import auth_service
+async def register(request: Request, username: str = Form(...), password: str = Form(...),
+                   email: str = Form(None)):
     try:
         user = auth_service.register_user(username, password, email)
-        auth_service.log_action(user["id"], "register", "user")
-        return {"ok": True, "user": user}
     except ValueError as e:
         raise HTTPException(400, str(e))
+    auth_service.log_action(user["id"], "register", "user", ip=_client_ip(request))
+    # Sign straight in: a registration that then asks for the same password is friction.
+    token = auth_service.create_token(user["id"], user["username"], user["role"])
+    response = JSONResponse({"ok": True, "user": user})
+    security.set_session_cookie(response, request, token)
+    return response
 
 
 @app.post("/api/auth/login")
-async def login(username: str = Form(...), password: str = Form(...)):
-    from services import auth_service
+async def login(request: Request, username: str = Form(...), password: str = Form(...)):
+    ip = _client_ip(request)
+    if security.login_throttle.blocked(ip, username):
+        raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
     result = auth_service.login_user(username, password)
     if not result:
-        raise HTTPException(401, "Invalid credentials")
-    auth_service.log_action(result["user"]["id"], "login", "user")
-    return result
+        security.login_throttle.fail(ip, username)
+        raise HTTPException(401, "Invalid username or password")
+    security.login_throttle.reset(ip, username)
+    auth_service.log_action(result["user"]["id"], "login", "user", ip=ip)
+    response = JSONResponse(result)
+    security.set_session_cookie(response, request, result["token"])
+    return response
 
 
-@app.get("/api/auth/users")
+@app.post("/api/auth/logout")
+async def logout():
+    response = JSONResponse({"ok": True})
+    security.clear_session_cookie(response)
+    return response
+
+
+@app.get("/api/auth/api-keys")
+async def list_api_keys(user: dict = Depends(current_user)):
+    if user.get("local"):
+        return {"keys": []}
+    return {"keys": auth_service.list_api_keys(user["user_id"])}
+
+
+@app.post("/api/auth/api-keys")
+async def create_api_key(name: str = Form("Browser extension"), user: dict = Depends(current_user)):
+    """Create a key for the browser extension or scripts. Shown once."""
+    if user.get("local"):
+        raise HTTPException(400, "API keys are not needed while AUTH_DISABLED is set")
+    key = auth_service.generate_api_key(user["user_id"], name)
+    auth_service.log_action(user["user_id"], "create_api_key", str(key["id"]))
+    return key
+
+
+@app.delete("/api/auth/api-keys/{key_id}")
+async def revoke_api_key(key_id: int, user: dict = Depends(current_user)):
+    if user.get("local") or not auth_service.revoke_api_key(user["user_id"], key_id):
+        raise HTTPException(404, "Key not found")
+    auth_service.log_action(user["user_id"], "revoke_api_key", str(key_id))
+    return {"ok": True}
+
+
+@app.get("/api/auth/users", dependencies=[Depends(require_admin)])
 async def list_users():
-    from services import auth_service
     return {"users": auth_service.get_all_users()}
 
 
 # ─── Export Endpoints ─────────────────────────────────────────────
 
-@app.get("/api/export/pdf/{job_id}")
+@app.get("/api/export/pdf/{job_id}", dependencies=JobAccess)
 async def export_pdf(job_id: str):
     """Get HTML formatted for PDF export (client-side html2pdf.js)."""
     from services import export_service
@@ -736,7 +873,7 @@ async def export_pdf(job_id: str):
     return JSONResponse({"html": html, "title": result.get("title", "notes")})
 
 
-@app.post("/api/export/email/{job_id}")
+@app.post("/api/export/email/{job_id}", dependencies=JobAccess)
 async def send_email(job_id: str, to_email: str = Form(...)):
     """Send notes via email (requires SMTP config in .env)."""
     from services import export_service
@@ -760,7 +897,7 @@ async def send_email(job_id: str, to_email: str = Form(...)):
     return {"sent": sent}
 
 
-@app.post("/api/export/slack/{job_id}")
+@app.post("/api/export/slack/{job_id}", dependencies=JobAccess)
 async def send_slack(job_id: str, webhook_url: str = Form(...)):
     """Send summary to Slack."""
     from services import export_service
@@ -774,7 +911,7 @@ async def send_slack(job_id: str, webhook_url: str = Form(...)):
     return {"sent": sent}
 
 
-@app.get("/api/export/followup/{job_id}")
+@app.get("/api/export/followup/{job_id}", dependencies=JobAccess)
 async def get_followup_email(job_id: str):
     """Generate a follow-up email draft from action items."""
     from services import export_service
@@ -805,7 +942,7 @@ async def notion_status():
 
 # ─── AI Meeting Coach ─────────────────────────────────────────────
 
-@app.get("/api/coach/{job_id}")
+@app.get("/api/coach/{job_id}", dependencies=JobAccess)
 async def meeting_coach(job_id: str):
     """Get AI coaching tips for improving meetings."""
     from services.llm_processor import _call_llm
@@ -850,7 +987,7 @@ Provide coaching tips as a JSON array of objects with "tip" and "category" (comm
 
 # ─── Reading List Generator ───────────────────────────────────────
 
-@app.get("/api/reading-list/{job_id}")
+@app.get("/api/reading-list/{job_id}", dependencies=JobAccess)
 async def generate_reading_list(job_id: str):
     """Generate a reading list based on video topics."""
     from services.llm_processor import _call_llm
@@ -908,9 +1045,12 @@ async def check_youtube_rss(channel_url: str):
 
 
 @app.get("/api/compare")
-async def compare_meetings(job_a: str, job_b: str):
+async def compare_meetings(job_a: str, job_b: str, request: Request):
     """Compare two video/meeting results."""
     from services.automation_service import generate_meeting_comparison
+
+    require_job(job_a, request)
+    require_job(job_b, request)
 
     result_a = None
     result_b = None
@@ -936,31 +1076,29 @@ async def compare_meetings(job_a: str, job_b: str):
 
 # ─── Audit Log ────────────────────────────────────────────────────
 
-@app.get("/api/audit-log")
+@app.get("/api/audit-log", dependencies=[Depends(require_admin)])
 async def get_audit_log(limit: int = 100):
-    from services import auth_service
     return {"log": auth_service.get_audit_log(limit)}
 
 
 # ─── Share Links ─────────────────────────────────────────────────
 
 import secrets as _secrets
-_share_tokens: dict[str, str] = {}  # token -> job_id
 
-@app.post("/api/share/{job_id}")
-async def create_share_link(job_id: str):
-    """Generate a read-only share token for a job."""
+@app.post("/api/share/{job_id}", dependencies=JobAccess)
+async def create_share_link(job_id: str, user: dict = Depends(require_job)):
+    """Generate a read-only share token for a job (persisted across restarts)."""
     if job_id not in jobs and not db.get_job(job_id):
         raise HTTPException(404, "Job not found")
     token = _secrets.token_urlsafe(16)
-    _share_tokens[token] = job_id
+    db.create_share_link(token, job_id, owner_of(user))
     return {"token": token, "job_id": job_id}
 
 
 @app.get("/api/share/{token}/result")
 async def get_shared_result(token: str):
-    """Fetch results via share token (read-only)."""
-    job_id = _share_tokens.get(token)
+    """Fetch results via share token (read-only, no login)."""
+    job_id = db.resolve_share_link(token)
     if not job_id:
         raise HTTPException(404, "Share link not found or expired")
     if job_id in jobs and jobs[job_id].get("result"):
@@ -973,7 +1111,7 @@ async def get_shared_result(token: str):
 
 # ─── Key Quotes ──────────────────────────────────────────────────
 
-@app.get("/api/quotes/{job_id}")
+@app.get("/api/quotes/{job_id}", dependencies=JobAccess)
 async def get_key_quotes(job_id: str):
     """Extract the most impactful quotes from the video."""
     from services.llm_processor import _call_llm
@@ -1016,15 +1154,99 @@ Return JSON array:"""
     return {"quotes": quotes}
 
 
+# ─── Audio Recap (Neural TTS) ────────────────────────────────────
+
+def _load_result_any(job_id: str) -> dict:
+    """Fetch a job's result from memory first, then the database."""
+    if job_id in jobs and jobs[job_id].get("result"):
+        return jobs[job_id]["result"]
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    result = job.get("result_json", {})
+    if isinstance(result, dict) and not result.get("language"):
+        result["language"] = job.get("language", "en")
+    return result
+
+
+@app.post("/api/podcast/{job_id}", dependencies=JobAccess)
+async def create_audio_recap(job_id: str, regenerate: bool = False):
+    """Generate (or reuse) a neural-TTS audio recap of the notes."""
+    from services import tts_service
+
+    result = _load_result_any(job_id)
+    notes = result.get("notes", "")
+    if not notes:
+        raise HTTPException(400, "No notes available for this job")
+
+    job_dir = settings.jobs_dir / job_id
+    try:
+        path = await tts_service.generate_audio_recap(
+            job_id=job_id,
+            title=result.get("title", "Video"),
+            notes=notes,
+            language=result.get("language", "en"),
+            job_dir=job_dir,
+            regenerate=regenerate,
+        )
+    except Exception as e:
+        logger.error(f"[{job_id}] Audio recap failed: {e}")
+        raise HTTPException(502, "Audio recap generation failed. Check the server's internet connection and try again.")
+
+    return {
+        "audio_url": f"/api/podcast/{job_id}/audio",
+        "size_kb": path.stat().st_size // 1024,
+    }
+
+
+@app.get("/api/podcast/{job_id}/audio", dependencies=JobAccess)
+async def get_audio_recap(job_id: str):
+    """Serve the generated recap MP3."""
+    from services.tts_service import RECAP_FILENAME
+    path = settings.jobs_dir / job_id / RECAP_FILENAME
+    if not path.exists():
+        raise HTTPException(404, "No audio recap generated yet")
+    return FileResponse(str(path), media_type="audio/mpeg", filename=f"recap_{job_id}.mp3")
+
+
+# ─── Voice Ask (Speech-to-Text) ──────────────────────────────────
+
+@app.post("/api/transcribe-audio")
+async def transcribe_audio_snippet(file: UploadFile = File(...)):
+    """Transcribe a short voice recording (used by chat voice input)."""
+    content = await file.read()
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(413, "Recording too large (max 25MB)")
+    if len(content) < 1000:
+        raise HTTPException(400, "Recording is empty or too short")
+
+    # Never trust the client filename — write to a random name in the upload dir
+    suffix = Path(file.filename or "clip.webm").suffix.lower()
+    if suffix not in (".webm", ".ogg", ".wav", ".mp3", ".m4a", ".mp4"):
+        suffix = ".webm"
+    tmp_path = settings.upload_dir / f"voice_{uuid.uuid4().hex[:12]}{suffix}"
+    tmp_path.write_bytes(content)
+
+    try:
+        data = await transcription.transcribe(tmp_path)
+        return {"text": data["text"], "language": data["language"]}
+    except Exception as e:
+        logger.error(f"Voice transcription failed: {e}")
+        raise HTTPException(500, "Could not transcribe the recording")
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 # ─── DB / History Endpoints ──────────────────────────────────────
 
 @app.get("/api/db/jobs")
-async def list_all_jobs(limit: int = 50, offset: int = 0, q: Optional[str] = None):
-    """List all processed jobs for the history dashboard."""
+async def list_all_jobs(limit: int = 50, offset: int = 0, q: Optional[str] = None,
+                        user: dict = Depends(current_user)):
+    """List the caller's processed jobs for the history dashboard."""
     if q:
-        raw = db.search_jobs(q, limit=limit)
+        raw = db.search_jobs(q, limit=limit, user_id=owner_of(user))
     else:
-        raw = db.get_all_jobs(limit=limit, offset=offset)
+        raw = db.get_all_jobs(limit=limit, offset=offset, user_id=owner_of(user))
     # Normalize: DB uses 'id', frontend expects 'job_id'
     result_jobs = []
     for j in raw:
@@ -1038,12 +1260,441 @@ async def list_all_jobs(limit: int = 50, offset: int = 0, q: Optional[str] = Non
 
 
 
-@app.delete("/api/db/jobs/{job_id}")
+@app.delete("/api/db/jobs/{job_id}", dependencies=JobAccess)
 async def delete_job_endpoint(job_id: str):
     """Delete a job from the DB and free memory."""
     db.delete_job(job_id)
     jobs.pop(job_id, None)
     return {"deleted": job_id}
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  NEW FEATURES — slides OCR, mind map, highlight reel, languages,
+#  global search, playlists, spaced repetition, live transcription,
+#  emotion arc.
+# ═══════════════════════════════════════════════════════════════════
+
+VIDEO_SUFFIXES = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".mpeg", ".mpg")
+_GENERATED_VIDEOS = ("highlights.mp4",)
+
+
+def _video_source_for(job_id: str):
+    """Locate a job's source video: a local upload if we kept one, else its URL."""
+    job_dir = settings.jobs_dir / job_id
+    video_path = None
+    if job_dir.exists():
+        for candidate in sorted(job_dir.iterdir()):
+            if candidate.name in _GENERATED_VIDEOS:
+                continue
+            if candidate.suffix.lower() in VIDEO_SUFFIXES and candidate.is_file():
+                video_path = candidate
+                break
+
+    try:
+        result = _load_result_any(job_id)
+    except Exception:
+        result = {}
+
+    if video_path is None:
+        stored = (result or {}).get("video_path") or ""
+        if stored and Path(stored).exists():
+            video_path = Path(stored)
+
+    url = (result or {}).get("url") or jobs.get(job_id, {}).get("url") or ""
+    return video_path, url
+
+
+# ─── Languages ────────────────────────────────────────────────────
+
+@app.get("/api/languages")
+async def get_languages():
+    """All supported output languages (code, name, native name, flag)."""
+    return languages.list_languages()
+
+
+# ─── Slides OCR (on-screen text / diagrams / code) ────────────────
+
+@app.post("/api/slides/{job_id}", dependencies=JobAccess)
+async def extract_slides(job_id: str, max_frames: int = 12, regenerate: bool = False):
+    """Read text off the video's slides — the pipeline is otherwise audio-only."""
+    from services import ocr_service
+
+    job_dir = settings.jobs_dir / job_id
+    if not job_dir.exists():
+        raise HTTPException(404, "Job not found")
+
+    video_path, url = _video_source_for(job_id)
+    if not video_path and not url:
+        raise HTTPException(
+            400,
+            "No video available for this job. Slide reading needs the original "
+            "video — upload the file instead of using captions-only mode.",
+        )
+
+    try:
+        data = await ocr_service.extract_slides(
+            job_id=job_id,
+            job_dir=job_dir,
+            video_path=video_path,
+            url=url or None,
+            max_frames=max_frames,
+            regenerate=regenerate,
+        )
+    except Exception as e:
+        logger.error(f"[{job_id}] Slide extraction failed: {e}", exc_info=True)
+        raise HTTPException(500, f"Slide extraction failed: {e}")
+
+    return data
+
+
+@app.get("/api/slides/{job_id}/frame/{name}", dependencies=JobAccess)
+async def get_slide_frame(job_id: str, name: str):
+    """Serve one extracted slide frame."""
+    safe = Path(name).name  # never trust a client-supplied path
+    path = settings.jobs_dir / job_id / "slides" / safe
+    if not path.exists() or path.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+        raise HTTPException(404, "Frame not found")
+    return FileResponse(str(path), media_type="image/jpeg")
+
+
+# ─── Mind map ─────────────────────────────────────────────────────
+
+@app.get("/api/mindmap/{job_id}", dependencies=JobAccess)
+async def get_mindmap(job_id: str, use_llm: bool = True):
+    """Hierarchical mind map of the video, as an SVG-ready tree + Mermaid text."""
+    from services import mindmap_service
+
+    result = _load_result_any(job_id)
+    try:
+        return await mindmap_service.build_mindmap(result, use_llm=use_llm)
+    except Exception as e:
+        logger.error(f"[{job_id}] Mind map failed: {e}", exc_info=True)
+        raise HTTPException(500, f"Mind map generation failed: {e}")
+
+
+# ─── Highlight reel ───────────────────────────────────────────────
+
+@app.post("/api/highlights/{job_id}", dependencies=JobAccess)
+async def make_highlights(job_id: str, max_clips: int = 8, clip_len: float = 12.0,
+                          regenerate: bool = False):
+    """Cut the high-importance moments into a short highlight video."""
+    from services import highlight_service
+
+    job_dir = settings.jobs_dir / job_id
+    if not job_dir.exists():
+        raise HTTPException(404, "Job not found")
+
+    result = _load_result_any(job_id)
+    timestamps = result.get("timestamps", [])
+    if not timestamps:
+        raise HTTPException(400, "No timestamps available to build a reel from")
+
+    video_path, url = _video_source_for(job_id)
+    if not video_path and not url:
+        raise HTTPException(400, "No video available for this job")
+
+    data = await highlight_service.create_highlight_reel(
+        job_id=job_id,
+        job_dir=job_dir,
+        timestamps=timestamps,
+        video_path=video_path,
+        url=url or None,
+        max_clips=max_clips,
+        clip_len=clip_len,
+        regenerate=regenerate,
+    )
+    if data.get("error") and not data.get("video_url"):
+        raise HTTPException(500, data["error"])
+    return data
+
+
+@app.get("/api/highlights/{job_id}/video", dependencies=JobAccess)
+async def get_highlight_video(job_id: str):
+    """Serve the generated highlight reel."""
+    path = settings.jobs_dir / job_id / "highlights.mp4"
+    if not path.exists():
+        raise HTTPException(404, "No highlight reel generated yet")
+    return FileResponse(str(path), media_type="video/mp4",
+                        filename=f"highlights_{job_id}.mp4")
+
+
+# ─── Cross-video semantic search ──────────────────────────────────
+
+def _visible_job_ids(user: dict) -> Optional[list]:
+    """Job ids the caller may search, or None for "everything" (single-user mode)."""
+    if user.get("local"):
+        return None
+    return db.get_user_job_ids(owner_of(user))
+
+
+@app.get("/api/search/global")
+async def search_global(q: str, limit: int = 10, user: dict = Depends(current_user)):
+    """Semantic search across every video the caller has processed."""
+    from services import global_search_service
+
+    if not q or not q.strip():
+        raise HTTPException(400, "Query is required")
+    job_ids = _visible_job_ids(user)
+    if job_ids is not None and not job_ids:
+        # An empty filter means "no filter" to the search service: never pass one.
+        return {"query": q.strip(), "results": [], "count": 0}
+    return await global_search_service.search_global(q.strip(), limit=limit, job_ids=job_ids)
+
+
+@app.post("/api/search/global/backfill", dependencies=[Depends(require_admin)])
+async def backfill_global_index():
+    """Index pre-existing jobs into the shared library (one-time catch-up)."""
+    from services import global_search_service
+    return await global_search_service.backfill_all()
+
+
+@app.get("/api/search/global/stats")
+async def global_index_stats(user: dict = Depends(current_user)):
+    from services import global_search_service
+    return global_search_service.get_global_stats(job_ids=_visible_job_ids(user))
+
+
+# ─── Playlists / batch processing ─────────────────────────────────
+
+@app.post("/api/playlist/expand")
+async def expand_playlist(url: str = Form(...), max_videos: int = Form(20)):
+    """Expand a YouTube playlist or channel into its individual videos."""
+    from services import playlist_service
+    return await playlist_service.expand_playlist(url, max_videos=max_videos)
+
+
+@app.post("/api/playlist/process")
+async def process_playlist(urls: str = Form(...), language: str = Form("en"),
+                           note_style: str = Form("standard"),
+                           user: dict = Depends(current_user)):
+    """Queue a batch of videos. `urls` is a JSON array of video URLs."""
+    try:
+        url_list = json.loads(urls)
+    except Exception:
+        raise HTTPException(400, "`urls` must be a JSON array of video URLs")
+    if not isinstance(url_list, list) or not url_list:
+        raise HTTPException(400, "`urls` must be a non-empty JSON array")
+    if len(url_list) > 25:
+        raise HTTPException(400, "Batch limited to 25 videos at a time")
+
+    lang = Language.coerce(language)
+    started = []
+    for item in url_list:
+        job_id = str(uuid.uuid4())[:8]
+        job_dir = settings.jobs_dir / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        jobs[job_id] = {
+            "status": None, "result": None, "error": None,
+            "language": lang.value, "note_style": note_style, "url": item,
+            "user_id": owner_of(user),
+        }
+        update_job(job_id, ProcessingStage.QUEUED)
+        asyncio.create_task(
+            _process_pipeline(job_id, item, None, lang, job_dir, note_style)
+        )
+        started.append({"job_id": job_id, "url": item})
+
+    return {"count": len(started), "jobs": started}
+
+
+# ─── Spaced repetition (SM-2) ─────────────────────────────────────
+
+@app.post("/api/srs/seed/{job_id}", dependencies=JobAccess)
+async def srs_seed(job_id: str, num_cards: int = 15, user: dict = Depends(require_job)):
+    """Generate flashcards for a video and add them to the review deck."""
+    from services import srs_service, quiz_service
+
+    result = _load_result_any(job_id)
+    source = result.get("notes", "")
+    if not source:
+        raise HTTPException(400, "No notes available for this job")
+
+    quiz = await quiz_service.generate_quiz(
+        source, num_cards, result.get("language", "en")
+    )
+    cards = quiz.get("flashcards", [])
+    if not cards:
+        raise HTTPException(502, "Could not generate flashcards for this video")
+
+    return await srs_service.seed_from_flashcards(
+        job_id, result.get("title", "Video"), cards, user_id=owner_of(user)
+    )
+
+
+@app.get("/api/srs/due")
+async def srs_due(limit: int = 20, user: dict = Depends(current_user)):
+    """Cards that are due for review right now."""
+    from services import srs_service
+    return srs_service.get_due_cards(limit=limit, user_id=owner_of(user))
+
+
+@app.post("/api/srs/review/{card_id}")
+async def srs_review(card_id: int, quality: int, user: dict = Depends(current_user)):
+    """Grade a card 0-5; SM-2 reschedules it."""
+    from services import srs_service
+    try:
+        return srs_service.review_card(card_id, quality, user_id=owner_of(user))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except LookupError:
+        raise HTTPException(404, "Card not found")
+
+
+@app.get("/api/srs/stats")
+async def srs_stats(user: dict = Depends(current_user)):
+    from services import srs_service
+    return srs_service.get_stats(user_id=owner_of(user))
+
+
+# ─── Live transcription (WebSocket) ───────────────────────────────
+
+# session_id -> owner. HTTP middleware does not run for WebSockets, so the
+# socket authenticates itself and the finalize/state routes check this map.
+_live_owners: dict = {}
+
+
+def _require_live_session(session_id: str, user: dict) -> None:
+    if user.get("local"):
+        return
+    if session_id not in _live_owners or not security.may_access(user, _live_owners[session_id]):
+        raise HTTPException(404, "Live session not found")
+
+
+@app.websocket("/ws/live/{session_id}")
+async def live_transcribe(websocket: WebSocket, session_id: str):
+    """Stream mic audio in; get rolling transcript text back."""
+    from services import live_service
+
+    user = security.resolve_user(websocket)
+    if user is None:
+        await websocket.close(code=4401)  # app-defined "unauthorized" close code
+        return
+    owner = owner_of(user)
+    if session_id in _live_owners and not security.may_access(user, _live_owners[session_id]):
+        await websocket.close(code=4403)
+        return
+    _live_owners[session_id] = owner
+
+    await websocket.accept()
+    live_service.get_or_create_session(session_id)
+    logger.info(f"[live:{session_id}] WebSocket opened")
+
+    try:
+        while True:
+            message = await websocket.receive()
+
+            if message.get("type") == "websocket.disconnect":
+                break
+
+            chunk = message.get("bytes")
+            if chunk is None:
+                command = (message.get("text") or "").strip()
+                if command == "stop":
+                    break
+                if command == "ping":
+                    await websocket.send_json({"type": "pong"})
+                continue
+
+            try:
+                update = await live_service.handle_chunk(session_id, chunk)
+            except Exception as e:
+                logger.error(f"[live:{session_id}] chunk failed: {e}")
+                await websocket.send_json({"type": "error", "message": str(e)})
+                continue
+
+            if update:
+                payload = {"type": "partial"}
+                payload.update(update)
+                await websocket.send_json(payload)
+
+    except WebSocketDisconnect:
+        logger.info(f"[live:{session_id}] client disconnected")
+    except Exception as e:
+        logger.error(f"[live:{session_id}] WebSocket error: {e}")
+    finally:
+        try:
+            state = live_service.session_state(session_id)
+            await websocket.send_json({"type": "closed", "state": state})
+        except Exception:
+            pass
+
+
+@app.post("/api/live/{session_id}/finalize")
+async def finalize_live(session_id: str, language: str = Form("en"),
+                        title: str = Form("Live Recording"),
+                        note_style: str = Form("standard"),
+                        user: dict = Depends(current_user)):
+    """Close a live session and run the normal notes pipeline over its transcript."""
+    from services import live_service
+
+    _require_live_session(session_id, user)
+
+    job_id = str(uuid.uuid4())[:8]
+    job_dir = settings.jobs_dir / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        data = await live_service.finalize_session(session_id, job_dir)
+    except Exception as e:
+        logger.error(f"[live:{session_id}] finalize failed: {e}", exc_info=True)
+        raise HTTPException(500, f"Could not finalize the recording: {e}")
+
+    text = (data or {}).get("text", "")
+    if not text.strip():
+        raise HTTPException(400, "Nothing was recorded in this session")
+
+    transcript_path = job_dir / "transcript.json"
+    if transcript_path.exists():
+        pretranscript = json.loads(transcript_path.read_text())
+    else:
+        pretranscript = {"text": text, "segments": data.get("segments", [])}
+
+    lang = Language.coerce(language)
+    jobs[job_id] = {
+        "status": None, "result": None, "error": None,
+        "language": lang.value, "note_style": note_style, "url": "",
+        "user_id": owner_of(user),
+    }
+    update_job(job_id, ProcessingStage.QUEUED)
+    asyncio.create_task(_process_pipeline(
+        job_id, None, None, lang, job_dir, note_style,
+        pretranscript=pretranscript, live_title=title,
+    ))
+
+    live_service.close_session(session_id)
+    _live_owners.pop(session_id, None)
+
+    return {
+        "job_id": job_id,
+        "text": text,
+        "word_count": data.get("word_count", len(text.split())),
+        "duration_s": data.get("duration_s", 0),
+    }
+
+
+@app.get("/api/live/{session_id}/state")
+async def live_state(session_id: str, user: dict = Depends(current_user)):
+    from services import live_service
+    _require_live_session(session_id, user)
+    return live_service.session_state(session_id)
+
+
+# ─── Emotion / engagement arc ─────────────────────────────────────
+
+@app.get("/api/emotion/{job_id}", dependencies=JobAccess)
+async def get_emotion_arc(job_id: str, bucket_seconds: float = 60.0):
+    """Sentiment + engagement timeline across the video."""
+    from services import emotion_service
+
+    transcript_path = settings.jobs_dir / job_id / "transcript.json"
+    if not transcript_path.exists():
+        raise HTTPException(404, "Transcript data not found for this job")
+
+    segments = json.loads(transcript_path.read_text()).get("segments", [])
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(
+        None, emotion_service.analyze_emotion_arc, segments, bucket_seconds
+    )
 
 
 # ─── Serve Frontend ───────────────────────────────────────────────

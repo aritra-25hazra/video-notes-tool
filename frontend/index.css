@@ -498,3 +498,91 @@ h1, h2, h3, h4, .outfit { font-family: 'Outfit', sans-serif; font-weight: 700; l
   .process-btn { font-size: 1rem; }
   .results-header { flex-direction: column; align-items: flex-start; gap: var(--space-sm); }
 }
+
+/* ════════════════════════════════════════════════════════
+   v4 — Premium pass: SVG icons, embedded player, cited chat,
+   voice ask, neural audio recap
+   ════════════════════════════════════════════════════════ */
+
+/* ─── SVG icon system (inherits currentColor, works in both themes) ─── */
+.icon-svg {
+  width: 1.05em; height: 1.05em; flex-shrink: 0;
+  fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round;
+  vertical-align: -0.15em;
+}
+.nav-link, .result-tab { display: inline-flex; align-items: center; gap: 6px; }
+.export-btn { display: inline-flex; align-items: center; gap: 8px; }
+.recap-icon { width: 1.6em; height: 1.6em; stroke-width: 1.7; color: var(--text-primary); }
+
+/* ─── Embedded video player (click-to-seek target) ─── */
+.video-player-wrap {
+  position: relative; width: 100%; aspect-ratio: 16 / 9;
+  border-radius: var(--radius-lg); overflow: hidden;
+  margin-bottom: var(--space-lg);
+  background: #000; border: 1px solid var(--border);
+}
+.video-player-wrap iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+
+/* ─── Seekable rows & citation chips ─── */
+.seekable { cursor: pointer; transition: background 0.2s var(--ease), transform 0.2s var(--ease); }
+.seekable:hover { background: var(--bg-glass-hover); transform: translateX(2px); }
+.seekable:hover .timestamp-time { color: var(--text-primary); }
+
+.ts-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; font-weight: 600;
+  padding: 2px 10px; margin: 0 2px; border-radius: var(--radius-full);
+  border: 1px solid var(--border); background: var(--bg-glass);
+  color: var(--text-secondary); cursor: pointer;
+  transition: all 0.2s var(--ease); vertical-align: middle;
+}
+.ts-chip:hover { background: var(--text-primary); color: var(--bg-primary); border-color: var(--text-primary); }
+.chat-sources-label {
+  font-size: 0.68rem; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--text-muted); margin-right: 6px;
+}
+
+/* ─── Chat: typing indicator, busy state, mic button ─── */
+.typing-bubble { display: inline-flex; gap: 5px; align-items: center; padding: 16px 20px; }
+.typing-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--text-muted); animation: typing-blink 1.2s infinite both;
+}
+.typing-dot:nth-child(2) { animation-delay: 0.15s; }
+.typing-dot:nth-child(3) { animation-delay: 0.3s; }
+@keyframes typing-blink { 0%, 80%, 100% { opacity: 0.25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+
+.chat-send-btn { font-size: 1.1rem; }
+.chat-send-btn .icon-svg { width: 1.2em; height: 1.2em; }
+.chat-send-btn.busy, .chat-send-btn:disabled { opacity: 0.5; cursor: wait; transform: translateY(-50%) scale(0.95); }
+
+.chat-input { padding-right: 132px; }
+.chat-mic-btn {
+  position: absolute; right: calc(var(--space-xl) + 66px); top: 50%; transform: translateY(-50%);
+  width: 50px; height: 50px; border-radius: var(--radius-full);
+  border: 1px solid var(--border); background: var(--bg-glass);
+  color: var(--text-secondary); cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: all 0.3s var(--ease-spring);
+}
+.chat-mic-btn .icon-svg { width: 1.2em; height: 1.2em; }
+.chat-mic-btn:hover { color: var(--text-primary); border-color: var(--border-active); background: var(--bg-glass-hover); }
+.chat-mic-btn.recording {
+  background: #ef4444; border-color: #ef4444; color: #fff;
+  animation: recording-pulse 1.5s infinite;
+}
+
+/* ─── Audio Recap card ─── */
+.recap-card { padding: var(--space-xl); }
+.recap-header { display: flex; align-items: center; gap: var(--space-md); }
+.recap-header h3 { color: var(--text-primary); font-size: 1.05rem; }
+.recap-sub { color: var(--text-muted); font-size: 0.82rem; margin-top: 2px; }
+.recap-download { margin-left: auto; border: 1px solid var(--border); text-decoration: none; }
+.recap-audio { width: 100%; margin-top: var(--space-lg); border-radius: var(--radius-full); }
+
+@media (max-width: 640px) {
+  .chat-input { padding-right: 120px; font-size: 1rem; }
+  .chat-mic-btn { width: 44px; height: 44px; right: calc(var(--space-xl) + 56px); }
+  .chat-send-btn { width: 44px; height: 44px; }
+}

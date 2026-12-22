@@ -80,21 +80,47 @@ def init_db():
                 content='',
                 tokenize='porter'
             );
+
+            CREATE TABLE IF NOT EXISTS share_links (
+                token TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                user_id INTEGER,
+                created_at REAL NOT NULL
+            );
         """)
+        _add_column_if_missing(conn, "jobs", "user_id", "INTEGER")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id)")
     logger.info(f"Database initialized at {DB_PATH}")
+
+
+def _add_column_if_missing(conn, table: str, column: str, decl: str):
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
+def _owner_sql(user_id: Optional[int], alias: str = "jobs") -> tuple:
+    """SQL fragment + params that limit rows to one owner.
+
+    ``user_id=None`` means auth is disabled (single-user local mode): no filter.
+    """
+    if user_id is None:
+        return "1=1", ()
+    return f"{alias}.user_id = ?", (user_id,)
 
 
 def save_job(job_id: str, title: str, url: str, language: str,
              duration: str, word_count: int, result: dict,
-             analytics: dict, content: dict, transcript: str):
+             analytics: dict, content: dict, transcript: str,
+             user_id: Optional[int] = None):
     """Save a completed job to the database."""
     now = time.time()
     with get_db() as conn:
         conn.execute("""
             INSERT OR REPLACE INTO jobs
             (id, title, url, language, duration, word_count, status, created_at, completed_at,
-             result_json, analytics_json, content_json, transcript)
-            VALUES (?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?)
+             result_json, analytics_json, content_json, transcript, user_id)
+            VALUES (?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?, ?)
         """, (
             job_id, title, url or '', language, duration, word_count,
             now, now,
@@ -102,6 +128,7 @@ def save_job(job_id: str, title: str, url: str, language: str,
             json.dumps(analytics, ensure_ascii=False),
             json.dumps(content, ensure_ascii=False),
             transcript,
+            user_id,
         ))
 
         # Index for FTS
@@ -122,18 +149,20 @@ def save_job(job_id: str, title: str, url: str, language: str,
     logger.info(f"Job {job_id} saved to database")
 
 
-def get_all_jobs(folder: str = None, limit: int = 50, offset: int = 0) -> list[dict]:
-    """Get all jobs with optional folder filter."""
+def get_all_jobs(folder: str = None, limit: int = 50, offset: int = 0,
+                 user_id: Optional[int] = None) -> list[dict]:
+    """Get all jobs with optional folder filter, limited to one owner."""
+    owner, owner_params = _owner_sql(user_id)
     with get_db() as conn:
         if folder and folder != 'all':
             rows = conn.execute(
-                "SELECT * FROM jobs WHERE folder = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
-                (folder, limit, offset)
+                f"SELECT * FROM jobs WHERE folder = ? AND {owner} ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                (folder, *owner_params, limit, offset)
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ? OFFSET ?",
-                (limit, offset)
+                f"SELECT * FROM jobs WHERE {owner} ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                (*owner_params, limit, offset)
             ).fetchall()
 
     jobs = []
@@ -164,6 +193,22 @@ def get_job(job_id: str) -> Optional[dict]:
     return job
 
 
+def get_job_owner(job_id: str) -> tuple:
+    """(exists, user_id) for a stored job, without loading its JSON blobs."""
+    with get_db() as conn:
+        row = conn.execute("SELECT user_id FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if not row:
+        return False, None
+    return True, row["user_id"]
+
+
+def get_user_job_ids(user_id: Optional[int]) -> list[str]:
+    owner, params = _owner_sql(user_id)
+    with get_db() as conn:
+        rows = conn.execute(f"SELECT id FROM jobs WHERE {owner}", params).fetchall()
+    return [r["id"] for r in rows]
+
+
 def get_job_tags(job_id: str) -> list[str]:
     with get_db() as conn:
         rows = conn.execute("SELECT tag FROM tags WHERE job_id = ?", (job_id,)).fetchall()
@@ -192,10 +237,12 @@ def delete_job(job_id: str):
         conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
         conn.execute("DELETE FROM tags WHERE job_id = ?", (job_id,))
         conn.execute("DELETE FROM jobs_fts WHERE job_id = ?", (job_id,))
+        conn.execute("DELETE FROM share_links WHERE job_id = ?", (job_id,))
 
 
-def search_jobs(query: str, limit: int = 20) -> list[dict]:
-    """Full-text search across all video transcripts and notes."""
+def search_jobs(query: str, limit: int = 20, user_id: Optional[int] = None) -> list[dict]:
+    """Full-text search across one owner's video transcripts and notes."""
+    owner, owner_params = _owner_sql(user_id)
     with get_db() as conn:
         rows = conn.execute("""
             SELECT jobs.id, jobs.title, jobs.duration, jobs.created_at, jobs.word_count,
@@ -203,10 +250,10 @@ def search_jobs(query: str, limit: int = 20) -> list[dict]:
                    snippet(jobs_fts, 2, '<mark>', '</mark>', '...', 30) as snippet
             FROM jobs_fts
             JOIN jobs ON jobs.id = jobs_fts.job_id
-            WHERE jobs_fts MATCH ?
+            WHERE jobs_fts MATCH ? AND {owner}
             ORDER BY rank
             LIMIT ?
-        """, (query, limit)).fetchall()
+        """.format(owner=owner), (query, *owner_params, limit)).fetchall()
     results = []
     for row in rows:
         r = dict(row)
@@ -215,37 +262,51 @@ def search_jobs(query: str, limit: int = 20) -> list[dict]:
     return results
 
 
-def get_all_tags() -> list[dict]:
-    """Get all tags with their counts."""
+def get_all_tags(user_id: Optional[int] = None) -> list[dict]:
+    """Get one owner's tags with their counts."""
+    owner, params = _owner_sql(user_id)
     with get_db() as conn:
-        rows = conn.execute("""
-            SELECT tag, COUNT(*) as count
-            FROM tags GROUP BY tag ORDER BY count DESC
-        """).fetchall()
+        rows = conn.execute(f"""
+            SELECT tags.tag, COUNT(*) as count
+            FROM tags JOIN jobs ON jobs.id = tags.job_id
+            WHERE {owner}
+            GROUP BY tags.tag ORDER BY count DESC
+        """, params).fetchall()
     return [dict(r) for r in rows]
 
 
-def get_all_folders() -> list[dict]:
-    """Get all folders with job counts."""
+def get_all_folders(user_id: Optional[int] = None) -> list[dict]:
+    """Folders that hold this owner's jobs (plus 'default'), with job counts.
+
+    Folder names live in one shared table, so other users' folders are
+    filtered out rather than listed with a zero count.
+    """
+    owner, params = _owner_sql(user_id, "j")
     with get_db() as conn:
-        rows = conn.execute("""
+        rows = conn.execute(f"""
             SELECT f.name, f.color, COUNT(j.id) as job_count
             FROM folders f
-            LEFT JOIN jobs j ON j.folder = f.name
+            LEFT JOIN jobs j ON j.folder = f.name AND {owner}
             GROUP BY f.name
+            HAVING job_count > 0 OR f.name = 'default'
             ORDER BY f.created_at
-        """).fetchall()
+        """, params).fetchall()
     return [dict(r) for r in rows]
 
 
-def get_stats() -> dict:
-    """Get global analytics/stats."""
+def get_stats(user_id: Optional[int] = None) -> dict:
+    """Get one owner's analytics/stats."""
+    owner, params = _owner_sql(user_id)
     with get_db() as conn:
-        total = conn.execute("SELECT COUNT(*) as c FROM jobs").fetchone()["c"]
-        total_words = conn.execute("SELECT COALESCE(SUM(word_count), 0) as c FROM jobs").fetchone()["c"]
-        langs = conn.execute("SELECT language, COUNT(*) as c FROM jobs GROUP BY language").fetchall()
+        total = conn.execute(f"SELECT COUNT(*) as c FROM jobs WHERE {owner}", params).fetchone()["c"]
+        total_words = conn.execute(
+            f"SELECT COALESCE(SUM(word_count), 0) as c FROM jobs WHERE {owner}", params
+        ).fetchone()["c"]
+        langs = conn.execute(
+            f"SELECT language, COUNT(*) as c FROM jobs WHERE {owner} GROUP BY language", params
+        ).fetchall()
         recent = conn.execute(
-            "SELECT title, created_at FROM jobs ORDER BY created_at DESC LIMIT 5"
+            f"SELECT title, created_at FROM jobs WHERE {owner} ORDER BY created_at DESC LIMIT 5", params
         ).fetchall()
 
     return {
@@ -266,7 +327,8 @@ def purge_old_jobs(days: int = 30) -> int:
             conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
             conn.execute("DELETE FROM tags WHERE job_id = ?", (job_id,))
             conn.execute("DELETE FROM jobs_fts WHERE job_id = ?", (job_id,))
-            
+            conn.execute("DELETE FROM share_links WHERE job_id = ?", (job_id,))
+
             # Delete physical folders safely
             import shutil
             job_dir = settings.jobs_dir / job_id
@@ -276,3 +338,20 @@ def purge_old_jobs(days: int = 30) -> int:
             count += 1
             logger.info(f"Purged old job {job_id} for data retention compliance.")
     return count
+
+
+
+# ─── Share links (persisted so they survive restarts) ─────────────
+
+def create_share_link(token: str, job_id: str, user_id: Optional[int]) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO share_links (token, job_id, user_id, created_at) VALUES (?, ?, ?, ?)",
+            (token, job_id, user_id, time.time()),
+        )
+
+
+def resolve_share_link(token: str) -> Optional[str]:
+    with get_db() as conn:
+        row = conn.execute("SELECT job_id FROM share_links WHERE token = ?", (token,)).fetchone()
+    return row["job_id"] if row else None

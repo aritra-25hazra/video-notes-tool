@@ -5,8 +5,41 @@ from enum import Enum
 
 
 class Language(str, Enum):
+    """Supported output languages.
+
+    Kept in sync with ``languages.LANGUAGES``, which owns the display name,
+    flag and edge-tts voice for each code.
+    """
     ENGLISH = "en"
     HINDI = "hi"
+    BENGALI = "bn"
+    TAMIL = "ta"
+    TELUGU = "te"
+    MARATHI = "mr"
+    GUJARATI = "gu"
+    KANNADA = "kn"
+    MALAYALAM = "ml"
+    PUNJABI = "pa"
+    URDU = "ur"
+    SPANISH = "es"
+    FRENCH = "fr"
+    GERMAN = "de"
+    JAPANESE = "ja"
+    CHINESE = "zh"
+    ARABIC = "ar"
+    PORTUGUESE = "pt"
+    RUSSIAN = "ru"
+    KOREAN = "ko"
+
+    @classmethod
+    def coerce(cls, value):
+        """Best-effort parse of a client-supplied language code."""
+        if not value:
+            return cls.ENGLISH
+        try:
+            return cls(str(value).strip().lower())
+        except ValueError:
+            return cls.ENGLISH
 
 
 class ProcessingStage(str, Enum):
@@ -19,6 +52,7 @@ class ProcessingStage(str, Enum):
     EXTRACTING_ACTIONS = "extracting_actions"
     INDEXING_RAG = "indexing_rag"
     ANALYZING = "analyzing"
+    READING_SLIDES = "reading_slides"
     TRANSLATING = "translating"
     COMPLETED = "completed"
     FAILED = "failed"
@@ -70,3 +104,34 @@ class ChatMessage(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     sources: list[dict]  # relevant transcript segments
+
+
+# ─── Feature models (slides, mindmap, highlights, SRS, playlist) ──────────
+
+class SlideEntry(BaseModel):
+    index: int
+    time: str
+    seconds: float
+    text: str
+    frame_url: str
+    is_duplicate: bool = False
+
+
+class PlaylistRequest(BaseModel):
+    url: str
+    max_videos: int = 20
+
+
+class PlaylistBatchRequest(BaseModel):
+    urls: list[str]
+    language: Language = Language.ENGLISH
+    note_style: str = "standard"
+
+
+class GlobalSearchResult(BaseModel):
+    job_id: str
+    title: str
+    text: str
+    time_range: str
+    start: float
+    score: float

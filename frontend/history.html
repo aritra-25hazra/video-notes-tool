@@ -6,6 +6,8 @@
   <title>History — VideoNotes AI</title>
   <meta name="description" content="Browse all your past processed videos.">
   <link rel="stylesheet" href="/static/index.css?v=3">
+  <link rel="stylesheet" href="/static/auth.css?v=1">
+  <script src="/static/auth.js?v=1"></script>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
 </head>
 <body>
@@ -96,7 +98,8 @@
       grid.innerHTML = jobs.map(j => {
         const result = j.result_json || {};
         const title = result.title || j.title || 'Untitled Video';
-        const date = j.created_at ? new Date(j.created_at).toLocaleDateString() : '';
+        // created_at is Unix seconds; Date wants milliseconds.
+        const date = j.created_at ? new Date(j.created_at * 1000).toLocaleDateString() : '';
         const duration = result.duration || '';
         const lang = result.language === 'hi' ? '🇮🇳 Hindi' : '🌐 English';
         const words = result.word_count ? `${(result.word_count/1000).toFixed(1)}k words` : '';
@@ -105,7 +108,7 @@
         return `
           <div class="history-card" onclick="openJob('${j.job_id}')">
             <div class="history-thumb">
-              ${thumb ? `<img src="${thumb}" alt="${title}" onerror="this.style.display='none'">` : `<div class="history-thumb-placeholder">🎬</div>`}
+              ${thumb ? `<img src="${thumb}" alt="${escHtml(title)}" onerror="this.style.display='none'">` : `<div class="history-thumb-placeholder">🎬</div>`}
             </div>
             <div class="history-info">
               <div class="history-title">${escHtml(title)}</div>
@@ -153,7 +156,7 @@
       renderGrid(filtered);
     });
 
-    loadHistory();
+    Promise.resolve(window.VNAuth && window.VNAuth.ready).then(loadHistory);
   </script>
 </body>
 </html>

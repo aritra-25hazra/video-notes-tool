@@ -13,6 +13,8 @@ WORKDIR /app
 
 # Copy backend requirements first to cache docker layers
 COPY backend/requirements.txt ./backend/
+# Install CPU-only torch first to prevent CUDA packages being pulled in by openai-whisper
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir -r backend/requirements.txt
 
 # Copy all source files

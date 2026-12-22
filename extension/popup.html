@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en" data-surface="popup">
+<head>
+  <meta charset="utf-8">
+  <title>VideoNotes AI</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="mesh" aria-hidden="true">
+    <span class="blob blob-1"></span>
+    <span class="blob blob-2"></span>
+    <span class="blob blob-3"></span>
+  </div>
+
+  <main class="pop">
+
+    <!-- ─── Header ─────────────────────────────────────── -->
+    <header class="head">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M9 7.5v9l7.5-4.5z" fill="currentColor"/></svg>
+        </span>
+        <span class="brand-name">VideoNotes<em>AI</em></span>
+      </div>
+      <button id="settings-toggle" class="icon-btn" type="button"
+              aria-expanded="false" title="Backend settings">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>
+        </svg>
+      </button>
+    </header>
+
+    <!-- ─── Settings drawer ────────────────────────────── -->
+    <section id="settings" class="settings" hidden>
+      <label class="lbl" for="backend-url">Backend URL</label>
+      <div class="settings-row">
+        <input id="backend-url" class="text-input" type="text" spellcheck="false"
+               autocomplete="off" placeholder="http://localhost:8500">
+        <button id="backend-save" class="mini-btn" type="button">Save</button>
+      </div>
+      <p id="settings-hint" class="hint">Where the VideoNotes AI server is running.</p>
+      <label class="lbl" for="api-key">API key</label>
+      <input id="api-key" class="text-input" type="password" spellcheck="false"
+             autocomplete="off" placeholder="vnai_…">
+      <p class="hint">In the app: account menu → Extension &amp; API keys. Saved with the Save button.</p>
+    </section>
+
+    <!-- ─── Server status ──────────────────────────────── -->
+    <div class="status-row">
+      <span id="dot" class="dot is-idle" aria-hidden="true"></span>
+      <span id="status-text" class="status-text">Checking server…</span>
+      <button id="recheck" class="link-btn" type="button">Retry</button>
+    </div>
+
+    <!-- ─── Detected video ─────────────────────────────── -->
+    <section class="video-card" id="video-card">
+      <span class="thumb" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path d="M9 7.5v9l7.5-4.5z" fill="currentColor"/></svg>
+      </span>
+      <div class="video-meta">
+        <p id="video-title" class="video-title">Detecting video…</p>
+        <p id="video-sub" class="video-sub">Reading the active tab</p>
+      </div>
+    </section>
+
+    <!-- ─── Language ───────────────────────────────────── -->
+    <label class="lbl" for="language">Notes language</label>
+    <div class="select-wrap">
+      <select id="language" class="select"></select>
+      <svg class="select-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none"
+           stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+    </div>
+
+    <!-- ─── Action ─────────────────────────────────────── -->
+    <button id="generate" class="cta" type="button" disabled>Generate Notes</button>
+
+    <!-- ─── Progress ───────────────────────────────────── -->
+    <section id="progress" class="progress" hidden>
+      <div class="progress-head">
+        <span id="progress-label" class="progress-label">Queued</span>
+        <span id="progress-pct" class="progress-pct mono">0%</span>
+      </div>
+      <div class="bar"><span id="bar-fill" class="bar-fill"></span></div>
+      <div class="progress-foot">
+        <span id="progress-job" class="mono job-chip"></span>
+        <button id="cancel-watch" class="link-btn" type="button">Stop watching</button>
+      </div>
+    </section>
+
+    <!-- ─── Message ────────────────────────────────────── -->
+    <p id="msg" class="msg" hidden></p>
+
+    <!-- ─── Footer ─────────────────────────────────────── -->
+    <footer class="foot">
+      <button id="open-dash" class="link-btn" type="button">Open dashboard</button>
+      <span class="ver mono">v1.0.0</span>
+    </footer>
+
+  </main>
+
+  <script src="shared.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

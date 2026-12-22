@@ -49,7 +49,9 @@ def check_youtube_rss(channel_url: str) -> list[dict]:
     elif "youtube.com/@" in channel_url:
         # Can't directly get RSS from handle, return empty
         return []
-    elif "feeds/videos.xml" in channel_url:
+    elif channel_url.startswith("https://www.youtube.com/feeds/videos.xml?"):
+        # Exact prefix, not a substring match: anything else would let a caller
+        # make the server fetch arbitrary (e.g. internal) URLs.
         rss_url = channel_url
     else:
         return []

@@ -13,6 +13,21 @@ class Settings(BaseSettings):
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
     whisper_model: str = os.getenv("WHISPER_MODEL", "base")
 
+    # Read from os.environ (properties, not fields) so pydantic never tries to
+    # parse an empty AUTH_DISABLED= line as a bool and refuse to boot.
+    @property
+    def auth_disabled(self) -> bool:
+        """AUTH_DISABLED=1 restores the old single-user mode: no login, and
+        every request sees all data. Auth is on by default."""
+        return os.getenv("AUTH_DISABLED", "").strip().lower() in ("1", "true", "yes")
+
+    @property
+    def cors_origins(self) -> list:
+        """Extra browser origins allowed to call the API with cookies (comma
+        separated). The bundled frontend is same-origin and needs none."""
+        raw = os.getenv("CORS_ORIGINS", "")
+        return [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+
     # Directories
     base_dir: Path = Path(__file__).parent
     data_dir: Path = Path(os.getenv("DATA_DIR", str(Path(__file__).parent / "data")))

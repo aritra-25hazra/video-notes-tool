@@ -16,9 +16,24 @@ pinned: false
 - **📝 Organized Notes** — AI-generated hierarchical notes from any video
 - **⏱️ Key Timestamps** — Important moments with time codes and importance ratings
 - **✅ Action Items** — Tasks, decisions, and follow-ups extracted automatically
-- **🌐 Bilingual** — English & Hindi output support
-- **💬 RAG Q&A** — Ask questions about the video content
+- **🌐 20 Languages** — Notes, recap audio and chat in English, Hindi, Bengali, Tamil, Telugu, Marathi, Gujarati, Kannada, Malayalam, Punjabi, Urdu, Spanish, French, German, Japanese, Chinese, Arabic, Portuguese, Russian & Korean
+- **💬 Cited RAG Q&A** — Ask questions; every answer cites `[MM:SS]` moments that click-to-seek the embedded player
+- **🎤 Voice Ask** — Speak your question into the chat; Whisper transcribes it (speech-to-text)
+- **🎧 Audio Recap** — Neural text-to-speech recap of the notes (Indian English / Hindi voices), playable & downloadable as MP3
+- **▶️ Embedded Player** — Timestamps, chapters and chat citations all seek the video in place
 - **📋 Export** — Download as Markdown or copy to clipboard
+
+### 🆕 Beyond the transcript
+
+- **🖼️ Slide Reading (OCR)** — Samples video frames and reads on-screen text, code and formulas with vision AI, so slide content lands in your notes. The rest of the pipeline is audio-only; this is the part that sees.
+- **🧠 Mind Map** — Interactive, dependency-free SVG mind map of the video, colour-coded by chapter/concept/keyword, pan-zoom, click a timed node to seek. Exports as Mermaid.
+- **🎬 Highlight Reel** — Cuts the high-importance moments into a single short MP4 with ffmpeg (overlapping moments are merged, not duplicated).
+- **📈 Tone & Engagement Arc** — Sentiment timeline across the video with negation-aware scoring, plus the standout "moments that mattered".
+- **🔍 Cross-Video Search** — Semantic search over your entire library at once, not just one video, with relevance scores and click-through-to-timestamp.
+- **📚 Playlist Batch** — Expand a YouTube playlist or channel and process a whole course in one batch with live per-video progress.
+- **🧩 Spaced Repetition** — Turns flashcards into a real SM-2 study deck (the algorithm Anki uses) with grading, scheduling and deck stats.
+- **⚡ Live Transcription** — Streams your microphone over a WebSocket and transcribes as you speak, then turns the session into full notes.
+- **🧩 Browser Extension** — Manifest V3 extension: send the YouTube video you are watching straight to the app in one click.
 
 ## Tech Stack
 
@@ -26,10 +41,17 @@ pinned: false
 |-----------|-----------|
 | Backend | FastAPI (Python) |
 | Speech-to-Text | OpenAI Whisper |
-| LLM | Google Gemini 2.0 Flash |
+| Text-to-Speech | edge-tts (neural voices) |
+| LLM | Ollama (local) → Google Gemini fallback |
 | RAG | ChromaDB + Embeddings |
 | Video Download | yt-dlp + ffmpeg |
-| Frontend | Vanilla HTML/CSS/JS |
+| Frontend | Vanilla HTML/CSS/JS (SVG icon system) |
+| Slide OCR | ffmpeg frame sampling + Gemini vision |
+| Mind Map | Hand-rolled SVG tidy-tree (no chart library) |
+| Video Editing | ffmpeg `filter_complex` trim/concat |
+| Spaced Repetition | SM-2 over SQLite |
+| Live Transcription | WebSocket + Whisper (cumulative WEBM buffer) |
+| Extension | Chrome Manifest V3 (no build step) |
 
 ## Quick Start
 
@@ -59,6 +81,24 @@ python main.py
 
 Open **http://localhost:8500** in your browser.
 
+### Accounts
+
+Login is on by default and every user sees only their own videos, decks and search results.
+
+- The **first account** you create becomes the admin and takes over any history made before accounts existed.
+- The **browser extension** needs an API key: in the app open the account menu → *Extension & API keys*, create one, and paste it into the extension's settings.
+- For a single-user local demo, set `AUTH_DISABLED=1` in `.env` to turn login off.
+
+### Tests
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+CI runs the same tests on Python 3.9 and 3.11 (`.github/workflows/ci.yml`).
+
 ### Usage
 
 1. Paste a YouTube URL or upload a video file
@@ -74,5 +114,8 @@ Open **http://localhost:8500** in your browser.
 | POST | `/api/process` | Start processing (URL or file) |
 | GET | `/api/status-poll/{job_id}` | Get processing status |
 | GET | `/api/results/{job_id}` | Get results |
-| POST | `/api/chat/{job_id}` | Q&A over video |
+| POST | `/api/chat/{job_id}` | Q&A over video (answers cite `[MM:SS]`, sources carry `start` seconds) |
+| POST | `/api/podcast/{job_id}` | Generate (or reuse) the neural-TTS audio recap |
+| GET | `/api/podcast/{job_id}/audio` | Stream / download the recap MP3 |
+| POST | `/api/transcribe-audio` | Transcribe a short voice clip (chat voice input) |
 | GET | `/api/export/{job_id}` | Export as Markdown |
