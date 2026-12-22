@@ -1,6 +1,7 @@
 """Configuration management for the Video Notes Tool."""
 import os
 from pathlib import Path
+from typing import Optional
 from pydantic_settings import BaseSettings
 from dotenv import load_dotenv
 
@@ -20,6 +21,18 @@ class Settings(BaseSettings):
         """AUTH_DISABLED=1 restores the old single-user mode: no login, and
         every request sees all data. Auth is on by default."""
         return os.getenv("AUTH_DISABLED", "").strip().lower() in ("1", "true", "yes")
+
+    @property
+    def retention_days(self) -> Optional[int]:
+        """RETENTION_DAYS=N deletes jobs older than N days (checked daily).
+        Unset, 0 or invalid keeps everything forever: deleting someone's notes
+        must be a choice, not a default."""
+        raw = os.getenv("RETENTION_DAYS", "").strip()
+        try:
+            days = int(raw)
+        except ValueError:
+            return None
+        return days if days > 0 else None
 
     @property
     def cors_origins(self) -> list:

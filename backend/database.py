@@ -359,30 +359,13 @@ def get_stats(user_id: Optional[int] = None) -> dict:
         "recent": [dict(r) for r in recent],
     }
 
-def purge_old_jobs(days: int = 30) -> int:
-    """Delete jobs older than specified days and purge physical files for compliance."""
+def get_job_ids_older_than(days: int = 30) -> list[str]:
+    """Jobs past the retention window. main._delete_job_everywhere removes them,
+    so expiry cleans the same places a manual delete does."""
     cutoff = time.time() - (days * 86400)
-    count = 0
     with get_db() as conn:
         rows = conn.execute("SELECT id FROM jobs WHERE created_at < ?", (cutoff,)).fetchall()
-        for row in rows:
-            job_id = row["id"]
-            conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
-            conn.execute("DELETE FROM tags WHERE job_id = ?", (job_id,))
-            conn.execute("DELETE FROM jobs_fts WHERE job_id = ?", (job_id,))
-            conn.execute("DELETE FROM share_links WHERE job_id = ?", (job_id,))
-            conn.execute("DELETE FROM annotations WHERE job_id = ?", (job_id,))
-
-            # Delete physical folders safely
-            import shutil
-            job_dir = settings.jobs_dir / job_id
-            if job_dir.exists():
-                shutil.rmtree(job_dir, ignore_errors=True)
-                
-            count += 1
-            logger.info(f"Purged old job {job_id} for data retention compliance.")
-    return count
-
+    return [r["id"] for r in rows]
 
 
 # ─── Share links (persisted so they survive restarts) ─────────────
