@@ -50,9 +50,10 @@ from models import (
     Language, ProcessingStage, ProcessRequest,
     ProcessingStatus, ChatMessage, ChatResponse,
     NotesUpdate, AnnotationCreate, AnnotationUpdate, TaskCreate, TaskUpdate,
+    ExamStart, ExamSubmit,
 )
 from services import video_service, transcription, llm_processor, rag_service
-from services import analytics_service, content_service, task_service
+from services import analytics_service, content_service, task_service, exam_service
 import database as db
 import security
 from security import current_user, require_admin, owner_of
@@ -235,7 +236,7 @@ async def _retention_engine_loop(days: int):
 async def _delete_job_everywhere(job_id: str) -> None:
     """Remove every trace of a job, not just its database row.
 
-    A job leaves data in: the jobs/tags/search/share/annotation/task tables, the
+    A job leaves data in: the jobs/tags/search/share/annotation/task/exam tables, the
     SRS deck, its own Chroma collection (chat), the shared cross-video
     library, the job directory on disk (uploaded video, audio, transcript,
     slides, highlight reel, audio recap) and, while processing, memory plus
@@ -1193,6 +1194,15 @@ async def _llm_json(prompt: str):
         return None
 
 
+def _ai_cache_hit(result: dict, key: str, follows_notes: bool) -> Optional[dict]:
+    """The cached entry for key, if it is still valid for these notes."""
+    version = int(result.get("notes_version", 0)) if follows_notes else 0
+    entry = (result.get("ai_cache") or {}).get(key)
+    if isinstance(entry, dict) and entry.get("version") == version:
+        return entry
+    return None
+
+
 async def _cached_ai(job_id: str, key: str, produce, *, follows_notes: bool, regenerate: bool = False) -> tuple:
     """(value, was_cached) for one AI output of a job.
 
@@ -1203,10 +1213,7 @@ async def _cached_ai(job_id: str, key: str, produce, *, follows_notes: bool, reg
         return int(result.get("notes_version", 0)) if follows_notes else 0
 
     def hit(result: dict):
-        entry = (result.get("ai_cache") or {}).get(key)
-        if isinstance(entry, dict) and entry.get("version") == version_of(result):
-            return entry
-        return None
+        return _ai_cache_hit(result, key, follows_notes)
 
     if not regenerate:
         entry = hit(_load_result_any(job_id))
@@ -2017,6 +2024,157 @@ async def export_tasks(job_id: str, fmt: str = Query("ics", alias="format")):
         raise HTTPException(422, "format must be ics or csv")
     return Response(content=content, media_type=media,
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+# ─── Exam mode: graded attempts and weak topics ───────────────────
+# The question bank (with answers) lives in the AI cache, which never goes
+# to the browser. An attempt stores its own copy of its questions, so
+# grading and old results still work after the bank is regenerated.
+
+EXAM_SECONDS_PER_QUESTION = 60
+EXAM_GRACE_SECONDS = 15  # network slack before a timed attempt counts as overtime
+
+
+async def _exam_bank(job_id: str, regenerate: bool = False) -> list:
+    """The video's question bank, written once per notes version."""
+    async def produce(result: dict) -> tuple:
+        notes = result.get("notes") or ""
+        if not notes.strip():
+            notes = (db.get_job(job_id) or {}).get("transcript", "") or ""
+        moments = [m for m in (result.get("timestamps") or []) if isinstance(m, dict)]
+        lang = result.get("language", "en")
+        lang_inst = ""
+        if languages.normalize(lang) != "en":
+            lang_inst = "Write ALL questions, options and explanations in %s. %s " % (
+                languages.get_name(lang), languages.instruction(lang))
+        data = await _llm_json(exam_service.build_prompt(notes, moments, exam_service.BANK_SIZE, lang_inst))
+        bank = exam_service.parse_bank(data, moments)
+        return bank, len(bank) >= 3  # a reply with almost nothing usable is retried next time
+
+    bank, _ = await _cached_ai(job_id, "exam_bank", produce, follows_notes=True, regenerate=regenerate)
+    return bank
+
+
+def _attempt_summary(a: dict) -> dict:
+    out = {k: a[k] for k in ("id", "mode", "total", "correct", "time_limit", "started_at", "submitted_at")}
+    out["percent"] = round(100 * a["correct"] / a["total"]) if a["total"] else 0
+    out["duration"] = round(a["submitted_at"] - a["started_at"], 1)
+    return out
+
+
+def _attempt_payload(a: dict) -> dict:
+    """An attempt in progress: the questions without their answers."""
+    return {
+        "attempt_id": a["id"], "status": "in_progress", "mode": a["mode"], "total": a["total"],
+        "time_limit": a["time_limit"], "started_at": a["started_at"], "server_time": time.time(),
+        "questions": [exam_service.public_question(q) for q in a["questions"]],
+    }
+
+
+def _results_payload(a: dict) -> dict:
+    graded = exam_service.grade(a["questions"], a["answers"])
+    duration = a["submitted_at"] - a["started_at"]
+    return {
+        "attempt_id": a["id"], "status": "submitted", "mode": a["mode"],
+        "total": a["total"], "correct": a["correct"],
+        "percent": round(100 * a["correct"] / a["total"]) if a["total"] else 0,
+        "time_limit": a["time_limit"], "started_at": a["started_at"], "submitted_at": a["submitted_at"],
+        "duration": round(duration, 1),
+        "overtime": bool(a["time_limit"]) and duration > a["time_limit"] + EXAM_GRACE_SECONDS,
+        "questions": graded,
+        "topics": exam_service.topic_breakdown(graded),
+    }
+
+
+def _exam_topics(job_id: str, bank: Optional[list]) -> list:
+    """Mastery per topic, each with a moment to rewatch when the bank has one."""
+    stats = exam_service.topic_stats(db.exam_answer_rows(job_id))
+    moments, in_bank = {}, set()
+    for q in bank or []:
+        in_bank.add(q["topic"])
+        if q.get("seconds") is not None:
+            moments[q["topic"]] = min(moments.get(q["topic"], q["seconds"]), q["seconds"])
+    for st in stats:
+        st["seconds"] = moments.get(st["topic"])
+        st["in_bank"] = st["topic"] in in_bank
+    return stats
+
+
+@app.get("/api/exam/{job_id}", dependencies=JobAccess)
+async def exam_overview(job_id: str):
+    """Topic mastery, past attempts and any unfinished attempt. Never calls the LLM."""
+    entry = _ai_cache_hit(_load_result_any(job_id), "exam_bank", follows_notes=True)
+    bank = entry["value"] if entry else None
+    topics = _exam_topics(job_id, bank)
+    weak = exam_service.weak_topics(topics)
+    return {
+        "topics": topics,
+        "attempts": [_attempt_summary(a) for a in db.list_exam_attempts(job_id)],
+        "in_progress": db.unfinished_exam_attempt(job_id),
+        "bank": None if bank is None else {
+            "size": len(bank),
+            "weak_questions": sum(1 for q in bank if q["topic"] in weak),
+        },
+    }
+
+
+@app.post("/api/exam/{job_id}/start", dependencies=JobAccess)
+async def start_exam(job_id: str, body: ExamStart):
+    bank = await _exam_bank(job_id, regenerate=body.fresh)
+    if not bank:
+        raise HTTPException(502, "Could not write exam questions right now. Try again in a moment.")
+    weak = None
+    if body.mode == "weak":
+        weak = exam_service.weak_topics(exam_service.topic_stats(db.exam_answer_rows(job_id)))
+        if not weak:
+            raise HTTPException(400, "No weak topics yet. Take an exam first.")
+    picked = exam_service.select_questions(bank, body.count, db.exam_question_history(job_id), weak)
+    if not picked:
+        raise HTTPException(400, "The current questions do not cover your weak topics. "
+                                 "Take a regular exam with them first.")
+    questions = [exam_service.present(q) for q in picked]
+    time_limit = len(questions) * EXAM_SECONDS_PER_QUESTION if body.timed else None
+    return _attempt_payload(db.create_exam_attempt(job_id, body.mode, questions, time_limit))
+
+
+@app.get("/api/exam/{job_id}/attempts/{attempt_id}", dependencies=JobAccess)
+async def get_exam_attempt(job_id: str, attempt_id: int):
+    """Resume an unfinished attempt, or review a finished one."""
+    attempt = db.get_exam_attempt(job_id, attempt_id)
+    if not attempt:
+        raise HTTPException(404, "Exam not found")
+    return _results_payload(attempt) if attempt["submitted_at"] else _attempt_payload(attempt)
+
+
+@app.post("/api/exam/{job_id}/attempts/{attempt_id}/submit", dependencies=JobAccess)
+async def submit_exam(job_id: str, attempt_id: int, body: ExamSubmit):
+    attempt = db.get_exam_attempt(job_id, attempt_id)
+    if not attempt:
+        raise HTTPException(404, "Exam not found")
+    graded = exam_service.grade(attempt["questions"], body.answers)
+    answers = {q["qid"]: q["chosen"] for q in graded if q["chosen"] is not None}
+    if db.submit_exam_attempt(job_id, attempt_id, answers, graded) is None:
+        raise HTTPException(409, "This exam was already submitted")
+    payload = _results_payload(db.get_exam_attempt(job_id, attempt_id))
+    entry = _ai_cache_hit(_load_result_any(job_id), "exam_bank", follows_notes=True)
+    payload["topic_stats"] = _exam_topics(job_id, entry["value"] if entry else None)
+    return payload
+
+
+@app.get("/api/exam-topics")
+async def weak_topics_everywhere(user: dict = Depends(current_user)):
+    """Weak topics across all of the caller's videos, weakest first."""
+    per_job, titles = {}, {}
+    for job_id, title, topic, correct in db.user_exam_answer_rows(owner_of(user)):
+        per_job.setdefault(job_id, []).append((topic, correct))
+        titles[job_id] = title
+    weak = []
+    for job_id, rows in per_job.items():
+        for st in exam_service.topic_stats(rows):
+            if st["level"] == "weak":
+                weak.append({**st, "job_id": job_id, "job_title": titles[job_id]})
+    weak.sort(key=lambda w: (w["accuracy"], -w["answered"], w["topic"]))
+    return {"topics": weak}
 
 
 # ─── Serve Frontend ───────────────────────────────────────────────

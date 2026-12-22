@@ -1,6 +1,6 @@
 """Pydantic models for API requests and responses."""
-from pydantic import BaseModel, Field
-from typing import Literal, Optional
+from pydantic import BaseModel, Field, StrictInt
+from typing import Dict, Literal, Optional
 import datetime
 from enum import Enum
 
@@ -186,3 +186,18 @@ class TaskUpdate(BaseModel):
     assignee: Optional[str] = Field(None, max_length=MAX_ASSIGNEE_CHARS)
     due_date: Optional[datetime.date] = None
     seconds: Optional[float] = Field(None, ge=0, le=86_400)
+
+
+EXAM_MAX_QUESTIONS = 20  # the bank holds 20; an exam draws from it
+
+
+class ExamStart(BaseModel):
+    count: int = Field(10, ge=1, le=EXAM_MAX_QUESTIONS)
+    mode: Literal["all", "weak"] = "all"
+    timed: bool = False   # one minute per question
+    fresh: bool = False   # write a new question bank first
+
+
+class ExamSubmit(BaseModel):
+    # question id -> index of the chosen option (null or missing: skipped)
+    answers: Dict[str, Optional[StrictInt]] = Field(default_factory=dict, max_length=EXAM_MAX_QUESTIONS)

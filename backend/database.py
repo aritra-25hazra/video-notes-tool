@@ -125,6 +125,34 @@ def init_db():
                 job_id TEXT PRIMARY KEY,
                 seeded_at REAL NOT NULL
             );
+
+            -- Exam mode: one row per attempt. questions_json is the server's
+            -- copy with the answer key; the browser never gets it before
+            -- submitting.
+            CREATE TABLE IF NOT EXISTS exam_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'all',
+                questions_json TEXT NOT NULL,
+                total INTEGER NOT NULL,
+                time_limit INTEGER,
+                started_at REAL NOT NULL,
+                submitted_at REAL,
+                correct INTEGER,
+                answers_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_exam_attempts_job ON exam_attempts(job_id, started_at);
+
+            -- One row per graded answer: weak topics are computed from these.
+            CREATE TABLE IF NOT EXISTS exam_answers (
+                attempt_id INTEGER NOT NULL,
+                job_id TEXT NOT NULL,
+                qid TEXT NOT NULL,
+                topic TEXT NOT NULL,
+                correct INTEGER NOT NULL,
+                answered_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_exam_answers_job ON exam_answers(job_id, answered_at);
         """)
         _add_column_if_missing(conn, "jobs", "user_id", "INTEGER")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id)")
@@ -309,6 +337,8 @@ def delete_job(job_id: str):
         conn.execute("DELETE FROM annotations WHERE job_id = ?", (job_id,))
         conn.execute("DELETE FROM tasks WHERE job_id = ?", (job_id,))
         conn.execute("DELETE FROM task_seeds WHERE job_id = ?", (job_id,))
+        conn.execute("DELETE FROM exam_attempts WHERE job_id = ?", (job_id,))
+        conn.execute("DELETE FROM exam_answers WHERE job_id = ?", (job_id,))
 
 
 def search_jobs(query: str, limit: int = 20, user_id: Optional[int] = None) -> list[dict]:
@@ -608,3 +638,114 @@ def delete_task(job_id: str, task_id: int) -> bool:
     with get_db() as conn:
         cur = conn.execute("DELETE FROM tasks WHERE id = ? AND job_id = ?", (task_id, job_id))
     return cur.rowcount > 0
+
+
+# ─── Exam mode ────────────────────────────────────────────────────
+
+_ATTEMPT_COLUMNS = ("id, job_id, mode, questions_json, total, time_limit, started_at, "
+                    "submitted_at, correct, answers_json")
+
+
+def _attempt(row) -> dict:
+    a = dict(row)
+    a["questions"] = json.loads(a.pop("questions_json"))
+    a["answers"] = json.loads(a.pop("answers_json") or "{}")
+    return a
+
+
+def create_exam_attempt(job_id: str, mode: str, questions: list, time_limit: Optional[int]) -> dict:
+    """Start an attempt. Any unfinished attempt of this job is dropped:
+    there is one exam in progress per video at a time."""
+    now = time.time()
+    with get_db() as conn:
+        conn.execute("DELETE FROM exam_attempts WHERE job_id = ? AND submitted_at IS NULL", (job_id,))
+        cur = conn.execute(
+            "INSERT INTO exam_attempts (job_id, mode, questions_json, total, time_limit, started_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (job_id, mode, json.dumps(questions, ensure_ascii=False), len(questions), time_limit, now),
+        )
+        row = conn.execute(f"SELECT {_ATTEMPT_COLUMNS} FROM exam_attempts WHERE id = ?",
+                           (cur.lastrowid,)).fetchone()
+    return _attempt(row)
+
+
+def get_exam_attempt(job_id: str, attempt_id: int) -> Optional[dict]:
+    with get_db() as conn:
+        row = conn.execute(f"SELECT {_ATTEMPT_COLUMNS} FROM exam_attempts WHERE id = ? AND job_id = ?",
+                           (attempt_id, job_id)).fetchone()
+    return _attempt(row) if row else None
+
+
+def submit_exam_attempt(job_id: str, attempt_id: int, answers: dict, graded: list) -> Optional[float]:
+    """Record a graded attempt once. Returns the submit time, or None if it
+    was already submitted (or is not this job's): a double click or a
+    second tab cannot count the same exam twice."""
+    now = time.time()
+    correct = sum(1 for q in graded if q["correct"])
+    with get_db() as conn:
+        cur = conn.execute(
+            "UPDATE exam_attempts SET submitted_at = ?, correct = ?, answers_json = ? "
+            "WHERE id = ? AND job_id = ? AND submitted_at IS NULL",
+            (now, correct, json.dumps(answers), attempt_id, job_id),
+        )
+        if cur.rowcount == 0:
+            return None
+        conn.executemany(
+            "INSERT INTO exam_answers (attempt_id, job_id, qid, topic, correct, answered_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [(attempt_id, job_id, q["qid"], q["topic"], int(q["correct"]), now) for q in graded],
+        )
+    return now
+
+
+def list_exam_attempts(job_id: str, limit: int = 20) -> list[dict]:
+    """Finished attempts, newest first, without their questions."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, mode, total, correct, time_limit, started_at, submitted_at FROM exam_attempts "
+            "WHERE job_id = ? AND submitted_at IS NOT NULL ORDER BY submitted_at DESC, id DESC LIMIT ?",
+            (job_id, limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def unfinished_exam_attempt(job_id: str) -> Optional[dict]:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT id, mode, total, time_limit, started_at FROM exam_attempts "
+            "WHERE job_id = ? AND submitted_at IS NULL ORDER BY started_at DESC, id DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def exam_answer_rows(job_id: str) -> list:
+    """(topic, correct) of every graded answer for this video, newest first."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT topic, correct FROM exam_answers WHERE job_id = ? "
+            "ORDER BY answered_at DESC, rowid DESC", (job_id,)
+        ).fetchall()
+    return [(r["topic"], bool(r["correct"])) for r in rows]
+
+
+def exam_question_history(job_id: str) -> dict:
+    """qid -> whether the latest answer to that question was right."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT qid, correct FROM exam_answers WHERE job_id = ? ORDER BY answered_at, rowid",
+            (job_id,),
+        ).fetchall()
+    return {r["qid"]: bool(r["correct"]) for r in rows}  # later rows overwrite earlier
+
+
+def user_exam_answer_rows(user_id: Optional[int]) -> list:
+    """(job_id, job_title, topic, correct) across one owner's videos, newest first."""
+    owner, params = _owner_sql(user_id)
+    with get_db() as conn:
+        rows = conn.execute(
+            f"SELECT a.job_id, jobs.title, a.topic, a.correct FROM exam_answers a "
+            f"JOIN jobs ON jobs.id = a.job_id WHERE {owner} "
+            "ORDER BY a.answered_at DESC, a.rowid DESC", params
+        ).fetchall()
+    return [(r["job_id"], r["title"], r["topic"], bool(r["correct"])) for r in rows]

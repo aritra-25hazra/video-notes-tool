@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="/static/auth.css?v=1">
     <link rel="stylesheet" href="/static/notes-editor.css?v=1">
     <link rel="stylesheet" href="/static/tasks.css?v=1">
+    <link rel="stylesheet" href="/static/exam.css?v=1">
     <link rel="manifest" href="/static/manifest.json">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
@@ -275,6 +276,7 @@
                 <button class="toolbar-btn" id="btn-recap" title="Generate a spoken audio recap"><svg class="icon-svg"><use href="#i-headphones"/></svg><span class="btn-label">Audio Recap</span></button>
                 <button class="toolbar-btn" id="btn-srt" title="Download subtitles"><svg class="icon-svg"><use href="#i-captions"/></svg><span class="btn-label">Subtitles</span></button>
                 <button class="toolbar-btn" id="btn-quiz" title="Generate quiz"><svg class="icon-svg"><use href="#i-quiz"/></svg><span class="btn-label">Quiz</span></button>
+                <button class="toolbar-btn" id="btn-exam" title="Closed-book practice exam that tracks your weak topics">📝 <span class="btn-label">Exam</span></button>
                 <button class="toolbar-btn" id="btn-coach" title="AI meeting coach"><svg class="icon-svg"><use href="#i-coach"/></svg><span class="btn-label">AI Coach</span></button>
                 <button class="toolbar-btn" id="btn-reading" title="Reading list"><svg class="icon-svg"><use href="#i-bookopen"/></svg><span class="btn-label">Reading</span></button>
                 <button class="toolbar-btn" id="btn-followup" title="Follow-up email draft"><svg class="icon-svg"><use href="#i-clipboard"/></svg><span class="btn-label">Follow-up</span></button>
@@ -362,6 +364,11 @@
             </div>
         </section>
 
+        <!-- ─── Exam Mode ──────────────────────────────── -->
+        <section id="exam-section" class="hidden slide-up" aria-label="Exam mode">
+            <div class="glass-card exam-card" id="exam-root"></div>
+        </section>
+
         <!-- ─── Coach Section ──────────────────────────── -->
         <section id="coach-section" class="hidden slide-up">
             <div class="glass-card">
@@ -410,10 +417,11 @@
     </div>
 
     <script src="/static/auth.js?v=1"></script>
-    <script src="/static/app.js?v=10"></script>
+    <script src="/static/app.js?v=11"></script>
     <script src="/static/features.js?v=2"></script>
     <script src="/static/notes-editor.js?v=1"></script>
     <script src="/static/tasks.js?v=1"></script>
+    <script src="/static/exam.js?v=1"></script>
     <script>
         if ('serviceWorker' in navigator) {
             navigator.serviceWorker.register('/static/sw.js').catch(() => {});

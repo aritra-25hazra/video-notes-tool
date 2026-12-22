@@ -8,8 +8,10 @@
   <link rel="stylesheet" href="/static/index.css?v=3">
   <link rel="stylesheet" href="/static/auth.css?v=1">
   <link rel="stylesheet" href="/static/tasks.css?v=1">
+  <link rel="stylesheet" href="/static/exam.css?v=1">
   <script src="/static/auth.js?v=1"></script>
   <script src="/static/tasks.js?v=1"></script>
+  <script src="/static/exam.js?v=1"></script>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
 </head>
 <body>
@@ -48,6 +50,7 @@
     </div>
 
     <section class="mytasks" id="mytasks" aria-label="My tasks"></section>
+    <section class="mytasks hidden" id="weak-topics" aria-label="Weak topics"></section>
 
     <div class="history-grid" id="history-grid">
       <div class="empty-state" style="grid-column:1/-1">
@@ -165,6 +168,7 @@
     Promise.resolve(window.VNAuth && window.VNAuth.ready).then(() => {
       loadHistory();
       if (window.TasksPanel) myTasks = window.TasksPanel.mountMyTasks(document.getElementById('mytasks'));
+      if (window.ExamMode) window.ExamMode.mountWeakTopics(document.getElementById('weak-topics'));
     });
   </script>
 </body>

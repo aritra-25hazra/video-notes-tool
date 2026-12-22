@@ -395,6 +395,7 @@ function renderResults(data) {
   if (typeof window.renderFeatureTabs === 'function') window.renderFeatureTabs(data);
   if (window.NotesEditor) window.NotesEditor.onResults(data);
   if (window.TasksPanel) window.TasksPanel.onResults(data);
+  if (window.ExamMode) window.ExamMode.onResults(data);
 }
 
 // ─── Render Functions ─────────────────────────────────────

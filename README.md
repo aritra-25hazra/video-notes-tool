@@ -16,6 +16,7 @@ pinned: false
 - **📝 Organized Notes** — AI-generated hierarchical notes from any video
 - **⏱️ Key Timestamps** — Important moments with time codes and importance ratings
 - **✅ Tasks** — Action items, decisions and follow-ups extracted automatically, then tracked as tasks: status (to do / in progress / done), owner, due date, overdue flags, a "My tasks" list across every video on the History page, and export to any calendar (.ics), Google Calendar (one click per task) or CSV (Sheets, Excel, Todoist, Notion, Trello)
+- **📝 Exam Mode** — Closed-book practice exams written from your notes: the notes and video hide while you answer, options are shuffled, grading happens on the server, and an optional timer submits for you. Each question has a topic, so you see which topics need work, practise only those, and jump back to the moment in the video that explains them. History lists your weak topics across every video
 - **🌐 20 Languages** — Notes, recap audio and chat in English, Hindi, Bengali, Tamil, Telugu, Marathi, Gujarati, Kannada, Malayalam, Punjabi, Urdu, Spanish, French, German, Japanese, Chinese, Arabic, Portuguese, Russian & Korean
 - **💬 Cited RAG Q&A** — Ask questions; every answer cites `[MM:SS]` moments that click-to-seek the embedded player
 - **🎤 Voice Ask** — Speak your question into the chat; Whisper transcribes it (speech-to-text)
@@ -123,3 +124,8 @@ CI runs the same tests on Python 3.9 and 3.11 (`.github/workflows/ci.yml`).
 | GET / POST | `/api/tasks/{job_id}` | A video's tasks (first call turns its action items into tasks) / add a task |
 | PATCH / DELETE | `/api/tasks/{job_id}/{task_id}` | Change status, owner, due date, text or priority (`null` clears owner/date) / delete |
 | GET | `/api/tasks/{job_id}/export?format=ics\|csv` | Calendar file of open dated tasks, or a CSV of all tasks |
+| GET | `/api/exam/{job_id}` | Topic mastery, past attempts and any unfinished exam (never calls the LLM) |
+| POST | `/api/exam/{job_id}/start` | Start an exam: `count`, `mode` (`all` or `weak`), `timed`, `fresh` (new question set) |
+| GET | `/api/exam/{job_id}/attempts/{attempt_id}` | Resume an unfinished exam, or review a finished one |
+| POST | `/api/exam/{job_id}/attempts/{attempt_id}/submit` | Grade once: `{"answers": {question_id: option_index}}` |
+| GET | `/api/exam-topics` | Weak topics across all of the caller's videos |
