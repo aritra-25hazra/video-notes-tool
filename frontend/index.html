@@ -352,7 +352,10 @@
             <div class="glass-card">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-lg)">
                     <h3>🧠 Quiz &amp; Flashcards</h3>
-                    <button class="toolbar-btn" id="btn-anki-export2"><svg class="icon-svg"><use href="#i-cards"/></svg><span class="btn-label">Export Anki</span></button>
+                    <div style="display:flex;gap:var(--space-sm)">
+                        <button class="toolbar-btn" id="btn-quiz-new" title="Replace these questions with a fresh set">↻ <span class="btn-label">New questions</span></button>
+                        <button class="toolbar-btn" id="btn-anki-export2"><svg class="icon-svg"><use href="#i-cards"/></svg><span class="btn-label">Export Anki</span></button>
+                    </div>
                 </div>
                 <div id="quiz-content"></div>
             </div>
@@ -406,8 +409,8 @@
     </div>
 
     <script src="/static/auth.js?v=1"></script>
-    <script src="/static/app.js?v=8"></script>
-    <script src="/static/features.js?v=1"></script>
+    <script src="/static/app.js?v=9"></script>
+    <script src="/static/features.js?v=2"></script>
     <script src="/static/notes-editor.js?v=1"></script>
     <script>
         if ('serviceWorker' in navigator) {

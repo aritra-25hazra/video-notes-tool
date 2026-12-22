@@ -247,6 +247,8 @@ async def _delete_job_everywhere(job_id: str) -> None:
         raise ValueError(f"Refusing to delete unsafe job id {job_id!r}")
 
     mem = jobs.pop(job_id, None) or {}
+    for lock_key in [k for k in _ai_locks if k.startswith(job_id + ":")]:
+        _ai_locks.pop(lock_key, None)
     task = mem.get("task")
     if task is not None and not task.done():
         task.cancel()  # a deleted job must not finish and save itself again
@@ -370,7 +372,7 @@ async def get_results(job_id: str):
     if not result:
         raise HTTPException(202, "Still processing")
 
-    return result
+    return _client_result(result)
 
 
 @app.post("/api/chat/{job_id}", dependencies=JobAccess)
@@ -672,6 +674,7 @@ async def get_history_job(job_id: str):
         result["content_analysis"] = job.get("content_json", {})
         if not result.get("url"):
             result["url"] = job.get("url", "")
+        return _client_result(result)
     return result
 
 
@@ -724,33 +727,48 @@ async def get_stats(user: dict = Depends(current_user)):
 
 # ─── Phase 4-5: Quiz, Subtitles, Speakers ─────────────────────────
 
-@app.get("/api/quiz/{job_id}", dependencies=JobAccess)
-async def generate_quiz(job_id: str, num_questions: int = 10):
-    """Generate quiz questions from video content."""
+QUIZ_MAX_QUESTIONS = 30
+
+
+async def _quiz_for(job_id: str, num_questions: int, regenerate: bool = False) -> tuple:
+    """(quiz, cached) built from the notes, generated once per notes version."""
     from services import quiz_service
 
-    if job_id not in jobs or not jobs[job_id].get("result"):
-        # Try loading from database
-        job = db.get_job(job_id)
-        if not job:
-            raise HTTPException(404, "Job not found")
-        transcript = job.get("transcript", "")
-        language = job.get("language", "en")
-    else:
-        result = jobs[job_id]["result"]
-        transcript = result.get("notes", "")
-        language = result.get("language", "en")
+    async def produce(result: dict) -> tuple:
+        # Notes are what the user reads and may have edited; the raw
+        # transcript is only a fallback for jobs without notes.
+        source = result.get("notes") or ""
+        if not source.strip():
+            source = (db.get_job(job_id) or {}).get("transcript", "") or ""
+        try:
+            quiz = await quiz_service.generate_quiz(source, num_questions, result.get("language", "en"))
+        except Exception as e:
+            logger.warning(f"[{job_id}] Quiz generation failed: {e}")
+            quiz = {"title": "Video Quiz", "questions": [], "flashcards": []}
+        return quiz, bool(quiz.get("questions") or quiz.get("flashcards"))
 
-    quiz = await quiz_service.generate_quiz(transcript, num_questions, language)
-    return quiz
+    return await _cached_ai(job_id, f"quiz:{num_questions}", produce,
+                            follows_notes=True, regenerate=regenerate)
+
+
+@app.get("/api/quiz/{job_id}", dependencies=JobAccess)
+async def generate_quiz(job_id: str, num_questions: int = 10, regenerate: bool = False):
+    """Quiz questions and flashcards; the same set until regenerate=true or the notes change."""
+    num_questions = max(1, min(num_questions, QUIZ_MAX_QUESTIONS))
+    quiz, cached = await _quiz_for(job_id, num_questions, regenerate)
+    return {**quiz, "cached": cached}
 
 
 @app.get("/api/quiz/{job_id}/export", dependencies=JobAccess)
 async def export_quiz_anki(job_id: str):
-    """Export flashcards as Anki-importable CSV."""
+    """Export the flashcards shown in the Quiz panel as Anki-importable CSV.
+
+    Uses the panel's default set (10), so the export matches what the user
+    saw instead of paying for a second, different quiz.
+    """
     from services import quiz_service
 
-    quiz = await generate_quiz(job_id, 15)
+    quiz, _ = await _quiz_for(job_id, 10)
     csv_content = quiz_service.export_anki_csv(quiz.get("flashcards", []))
     return JSONResponse({
         "csv": csv_content,
@@ -995,24 +1013,16 @@ async def notion_status():
 # ─── AI Meeting Coach ─────────────────────────────────────────────
 
 @app.get("/api/coach/{job_id}", dependencies=JobAccess)
-async def meeting_coach(job_id: str):
-    """Get AI coaching tips for improving meetings."""
-    from services.llm_processor import _call_llm
+async def meeting_coach(job_id: str, regenerate: bool = False):
+    """AI coaching tips. They depend only on the analytics, which never change
+    after processing, so they are generated once per job."""
 
-    if job_id in jobs and jobs[job_id].get("result"):
-        result = jobs[job_id]["result"]
-    else:
-        job = db.get_job(job_id)
-        if not job:
-            raise HTTPException(404, "Job not found")
-        result = job.get("result_json", {})
-
-    analytics = result.get("analytics", {})
-    effectiveness = analytics.get("meeting_effectiveness", {})
-    fillers = analytics.get("filler_words", {})
-    pace = analytics.get("speaking_pace", {})
-
-    prompt = f"""You are an expert meeting/presentation coach. Based on these analytics, provide 5-7 specific, actionable tips:
+    async def produce(result: dict) -> tuple:
+        analytics = result.get("analytics", {})
+        effectiveness = analytics.get("meeting_effectiveness", {})
+        fillers = analytics.get("filler_words", {})
+        pace = analytics.get("speaking_pace", {})
+        prompt = f"""You are an expert meeting/presentation coach. Based on these analytics, provide 5-7 specific, actionable tips:
 
 Meeting Score: {effectiveness.get('score', 'N/A')}/100 (Grade: {effectiveness.get('grade', 'N/A')})
 Filler Words: {fillers.get('total_fillers', 0)} ({fillers.get('filler_rate', 0)}/min)
@@ -1021,60 +1031,43 @@ Action Items Found: {len(result.get('actions', []))}
 Duration: {result.get('duration', 'N/A')}
 
 Provide coaching tips as a JSON array of objects with "tip" and "category" (communication/structure/engagement/preparation) fields. Return ONLY JSON."""
+        parsed = await _llm_json(prompt)
+        tips = [
+            {"tip": str(t.get("tip", "")).strip(), "category": str(t.get("category", "general") or "general")}
+            for t in (parsed if isinstance(parsed, list) else [])
+            if isinstance(t, dict) and str(t.get("tip", "")).strip()
+        ]
+        return {"tips": tips, "grade": effectiveness.get("grade", "N/A")}, bool(tips)
 
-    import asyncio
-    loop = asyncio.get_event_loop()
-    raw = await loop.run_in_executor(None, _call_llm, prompt)
-
-    try:
-        cleaned = raw.strip()
-        if cleaned.startswith("```"):
-            cleaned = cleaned.split("\n", 1)[1].rsplit("```", 1)[0]
-        tips = json.loads(cleaned)
-    except Exception:
-        tips = [{"tip": raw[:500], "category": "general"}]
-
-    return {"tips": tips, "grade": effectiveness.get("grade", "N/A")}
+    data, cached = await _cached_ai(job_id, "coach", produce, follows_notes=False, regenerate=regenerate)
+    if not data["tips"]:
+        raise HTTPException(502, "Could not generate coaching tips right now. Please try again.")
+    return {**data, "cached": cached}
 
 
 # ─── Reading List Generator ───────────────────────────────────────
 
 @app.get("/api/reading-list/{job_id}", dependencies=JobAccess)
-async def generate_reading_list(job_id: str):
-    """Generate a reading list based on video topics."""
-    from services.llm_processor import _call_llm
+async def generate_reading_list(job_id: str, regenerate: bool = False):
+    """Further-reading suggestions from the notes, generated once per notes version."""
 
-    if job_id in jobs and jobs[job_id].get("result"):
-        result = jobs[job_id]["result"]
-    else:
-        job = db.get_job(job_id)
-        if not job:
-            raise HTTPException(404, "Job not found")
-        result = job.get("result_json", {})
-
-    notes = result.get("notes", "")[:3000]
-
-    prompt = f"""Based on these video notes, suggest 8-10 related resources for further learning.
+    async def produce(result: dict) -> tuple:
+        notes = result.get("notes", "")[:3000]
+        prompt = f"""Based on these video notes, suggest 8-10 related resources for further learning.
 Return ONLY a JSON array with objects having: "title", "author", "type" (book/article/paper/video/course), "url" (Wikipedia or known URL if possible), "relevance" (why this is relevant).
 
 Notes:
 {notes}
 
 Return the JSON array:"""
+        parsed = await _llm_json(prompt)
+        items = [r for r in (parsed if isinstance(parsed, list) else [])
+                 if isinstance(r, dict) and str(r.get("title", "")).strip()]
+        return items, bool(items)
 
-    import asyncio
-    loop = asyncio.get_event_loop()
-    raw = await loop.run_in_executor(None, _call_llm, prompt)
-
-    try:
-        cleaned = raw.strip()
-        if cleaned.startswith("```"):
-            cleaned = cleaned.split("\n", 1)[1].rsplit("```", 1)[0]
-        resources = json.loads(cleaned)
-    except Exception:
-        resources = []
-
-    return {"reading_list": resources}
+    items, cached = await _cached_ai(job_id, "reading_list", produce,
+                                     follows_notes=True, regenerate=regenerate)
+    return {"reading_list": items, "cached": cached}
 
 
 # ─── Automation Endpoints ─────────────────────────────────────────
@@ -1161,63 +1154,95 @@ async def get_shared_result(token: str):
             raise HTTPException(404, "Results not found")
         result = job.get("result_json", {})
     # Viewers see the notes as they stand now, not the AI draft they replaced.
-    return {k: v for k, v in result.items() if k != "notes_original"}
+    return _client_result(result, shared=True)
+
+
+# ─── Cached AI outputs ───────────────────────────────────────────
+# Quotes, quiz, coach, reading list and mind map each cost an LLM call, and
+# the UI asks for them on every visit. Each is generated once and stored on
+# the job's result under ai_cache[key]. Outputs built from the notes carry the
+# notes_version they came from and are regenerated after an edit.
+
+_ai_locks: dict = {}
+
+
+async def _llm_json(prompt: str):
+    """Run the LLM off the event loop and parse JSON from its reply. None on any failure."""
+    from services.llm_processor import _call_llm
+
+    loop = asyncio.get_event_loop()
+    try:
+        raw = await loop.run_in_executor(None, _call_llm, prompt)
+        cleaned = (raw or "").strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.split("\n", 1)[1].rsplit("```", 1)[0]
+        return json.loads(cleaned)
+    except Exception as e:
+        logger.warning(f"LLM JSON call failed: {e}")
+        return None
+
+
+async def _cached_ai(job_id: str, key: str, produce, *, follows_notes: bool, regenerate: bool = False) -> tuple:
+    """(value, was_cached) for one AI output of a job.
+
+    produce(result) -> (value, cacheable). Failed or empty answers are not
+    cacheable, so the next request tries again instead of being stuck.
+    """
+    def version_of(result: dict) -> int:
+        return int(result.get("notes_version", 0)) if follows_notes else 0
+
+    def hit(result: dict):
+        entry = (result.get("ai_cache") or {}).get(key)
+        if isinstance(entry, dict) and entry.get("version") == version_of(result):
+            return entry
+        return None
+
+    if not regenerate:
+        entry = hit(_load_result_any(job_id))
+        if entry:
+            return entry["value"], True
+
+    # One generation at a time per job+output: a double click or two tabs
+    # opening together cost one call, and the second waits for the first.
+    lock = _ai_locks.setdefault(f"{job_id}:{key}", asyncio.Lock())
+    async with lock:
+        result = _load_result_any(job_id)
+        if not regenerate:
+            entry = hit(result)
+            if entry:
+                return entry["value"], True
+        value, cacheable = await produce(result)
+        if cacheable:
+            # Re-read before writing: the notes may have been edited during the
+            # LLM call, and saving the copy from before would undo that edit.
+            latest = dict(_load_result_any(job_id))
+            if version_of(latest) == version_of(result):
+                cache = dict(latest.get("ai_cache") or {})
+                cache[key] = {"version": version_of(latest), "value": value, "created_at": time.time()}
+                latest["ai_cache"] = cache
+                _save_result(job_id, latest)
+        return value, False
+
+
+def _client_result(result: dict, shared: bool = False) -> dict:
+    """A result as sent to the browser: without the AI cache (it has its own
+    endpoints and can be large), and for share links without the AI draft."""
+    hidden = {"ai_cache", "quotes_cache"} | ({"notes_original"} if shared else set())
+    return {k: v for k, v in result.items() if k not in hidden}
 
 
 # ─── Key Quotes ──────────────────────────────────────────────────
 
-# One lock per job, so two page loads at once cost one LLM call, not two.
-_quote_locks: dict = {}
-
-
-def _cached_quotes(result: dict) -> Optional[list]:
-    """Quotes saved for the current notes, or None if missing or stale."""
-    cache = result.get("quotes_cache") or {}
-    if cache.get("notes_version") == int(result.get("notes_version", 0)) and cache.get("quotes"):
-        return cache["quotes"]
-    return None
-
-
 @app.get("/api/quotes/{job_id}", dependencies=JobAccess)
 async def get_key_quotes(job_id: str, regenerate: bool = False):
-    """The video's most impactful quotes, generated once and then cached.
+    """The video's most impactful quotes. The results page asks for these on
+    every load, so they are generated once per notes version."""
 
-    The results page asks for these on every load, so they are kept with the
-    job and only regenerated when the notes change or regenerate=true.
-    """
-    if not regenerate:
-        cached = _cached_quotes(_load_result_any(job_id))
-        if cached is not None:
-            return {"quotes": cached, "cached": True}
-
-    lock = _quote_locks.setdefault(job_id, asyncio.Lock())
-    async with lock:
-        result = _load_result_any(job_id)
-        if not regenerate:
-            cached = _cached_quotes(result)  # filled while we waited for the lock
-            if cached is not None:
-                return {"quotes": cached, "cached": True}
-        quotes = await _generate_quotes(result)
-        if not quotes:
-            # Not cached: an empty answer is usually a failed or garbled call.
-            return {"quotes": [], "cached": False}
-        # Re-read before writing: the notes may have been edited during the
-        # LLM call, and writing back the copy from before would undo that.
-        latest = dict(_load_result_any(job_id))
-        if int(latest.get("notes_version", 0)) == int(result.get("notes_version", 0)):
-            latest["quotes_cache"] = {"notes_version": int(latest.get("notes_version", 0)), "quotes": quotes}
-            _save_result(job_id, latest)
-        return {"quotes": quotes, "cached": False}
-
-
-async def _generate_quotes(result: dict) -> list:
-    from services.llm_processor import _call_llm
-
-    notes = result.get("notes", "")[:4000]
-    timestamps = result.get("timestamps", [])
-    ts_context = "\n".join(f"{t.get('time','')} — {t.get('summary','')}" for t in timestamps[:20])
-
-    prompt = f"""Extract the 8 most impactful, memorable, or insightful quotes from this video transcript.
+    async def produce(result: dict) -> tuple:
+        notes = result.get("notes", "")[:4000]
+        timestamps = result.get("timestamps", [])
+        ts_context = "\n".join(f"{t.get('time','')} — {t.get('summary','')}" for t in timestamps[:20])
+        prompt = f"""Extract the 8 most impactful, memorable, or insightful quotes from this video transcript.
 Return ONLY a JSON array of objects with "text" (the quote) and "time" (approximate timestamp or empty string).
 
 Timestamps context:
@@ -1227,24 +1252,16 @@ Notes:
 {notes}
 
 Return JSON array:"""
+        parsed = await _llm_json(prompt)
+        quotes = [
+            {"text": str(q.get("text", "")).strip(), "time": str(q.get("time", "") or "")}
+            for q in (parsed if isinstance(parsed, list) else [])
+            if isinstance(q, dict) and str(q.get("text", "")).strip()
+        ]
+        return quotes, bool(quotes)
 
-    loop = asyncio.get_event_loop()
-    try:
-        raw = await loop.run_in_executor(None, _call_llm, prompt)
-        cleaned = raw.strip()
-        if cleaned.startswith("```"):
-            cleaned = cleaned.split("\n", 1)[1].rsplit("```", 1)[0]
-        parsed = json.loads(cleaned)
-    except Exception as e:
-        logger.warning(f"Quote extraction failed: {e}")
-        return []
-    if not isinstance(parsed, list):
-        return []
-    return [
-        {"text": str(q.get("text", "")).strip(), "time": str(q.get("time", "") or "")}
-        for q in parsed
-        if isinstance(q, dict) and str(q.get("text", "")).strip()
-    ]
+    quotes, cached = await _cached_ai(job_id, "quotes", produce, follows_notes=True, regenerate=regenerate)
+    return {"quotes": quotes, "cached": cached}
 
 
 # ─── Audio Recap (Neural TTS) ────────────────────────────────────
@@ -1452,16 +1469,21 @@ async def get_slide_frame(job_id: str, name: str):
 # ─── Mind map ─────────────────────────────────────────────────────
 
 @app.get("/api/mindmap/{job_id}", dependencies=JobAccess)
-async def get_mindmap(job_id: str, use_llm: bool = True):
+async def get_mindmap(job_id: str, use_llm: bool = True, regenerate: bool = False):
     """Hierarchical mind map of the video, as an SVG-ready tree + Mermaid text."""
     from services import mindmap_service
 
-    result = _load_result_any(job_id)
-    try:
-        return await mindmap_service.build_mindmap(result, use_llm=use_llm)
-    except Exception as e:
-        logger.error(f"[{job_id}] Mind map failed: {e}", exc_info=True)
-        raise HTTPException(500, f"Mind map generation failed: {e}")
+    if not use_llm:  # the outline build is local and instant: nothing to cache
+        return mindmap_service.build_mindmap_sync(_load_result_any(job_id))
+
+    async def produce(result: dict) -> tuple:
+        payload = await mindmap_service.build_mindmap(result, use_llm=True)
+        # Only the AI map is cached; caching the fallback outline would stop
+        # a later request from ever getting the AI version.
+        return payload, payload.get("source") == "llm"
+
+    payload, cached = await _cached_ai(job_id, "mindmap", produce, follows_notes=True, regenerate=regenerate)
+    return {**payload, "cached": cached}
 
 
 # ─── Highlight reel ───────────────────────────────────────────────
@@ -1594,16 +1616,13 @@ async def process_playlist(urls: str = Form(...), language: str = Form("en"),
 @app.post("/api/srs/seed/{job_id}", dependencies=JobAccess)
 async def srs_seed(job_id: str, num_cards: int = 15, user: dict = Depends(require_job)):
     """Generate flashcards for a video and add them to the review deck."""
-    from services import srs_service, quiz_service
+    from services import srs_service
 
     result = _load_result_any(job_id)
-    source = result.get("notes", "")
-    if not source:
+    if not result.get("notes", ""):
         raise HTTPException(400, "No notes available for this job")
 
-    quiz = await quiz_service.generate_quiz(
-        source, num_cards, result.get("language", "en")
-    )
+    quiz, _ = await _quiz_for(job_id, max(1, min(num_cards, QUIZ_MAX_QUESTIONS)))
     cards = quiz.get("flashcards", [])
     if not cards:
         raise HTTPException(502, "Could not generate flashcards for this video")

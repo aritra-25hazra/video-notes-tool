@@ -119,12 +119,13 @@ window.renderFeatureTabs = renderFeatureTabs;
 // ═══════════════════════════════════════════════════════════
 //  Mind map — dependency-free SVG tidy tree with pan/zoom
 // ═══════════════════════════════════════════════════════════
-async function loadMindmap() {
+// The server caches the AI map; "Rebuild" (regenerate=true) asks for a new one.
+async function loadMindmap(regenerate) {
   const host = $('#mindmap-content');
   if (!host || !state.jobId) return;
   host.innerHTML = '<div class="feat-empty"><span class="feat-spinner"></span><p style="margin-top:12px">Building mind map…</p></div>';
   try {
-    const res = await fetch(`/api/mindmap/${state.jobId}`);
+    const res = await fetch(`/api/mindmap/${state.jobId}${regenerate === true ? '?regenerate=true' : ''}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     feat.mindmap = data;
@@ -163,7 +164,7 @@ function renderMindmap(data) {
   const layout = layoutTree(tree);
   drawMindmap(layout);
 
-  $('#mm-refresh').addEventListener('click', () => { feat.mindmap = null; loadMindmap(); });
+  $('#mm-refresh').addEventListener('click', () => { feat.mindmap = null; loadMindmap(true); });
   $('#mm-copy').addEventListener('click', () => {
     navigator.clipboard.writeText(data.mermaid || '')
       .then(() => say('Mermaid diagram copied', 'success'))

@@ -521,6 +521,7 @@ function setupToolbar() {
   $('#btn-followup')?.addEventListener('click', loadFollowUp);
   $('#btn-anki-export')?.addEventListener('click', exportAnki);
   $('#btn-anki-export2')?.addEventListener('click', exportAnki);
+  $('#btn-quiz-new')?.addEventListener('click', () => loadQuiz(true));
 }
 
 // ─── PDF Export (Fixed) ───────────────────────────────────
@@ -728,13 +729,18 @@ async function downloadSRT() {
 }
 
 // ─── Quiz ──────────────────────────────────────────────────
-async function loadQuiz() {
+// The server keeps one quiz per job; "New questions" asks for a fresh set.
+async function loadQuiz(regenerate) {
   if (!state.jobId) return;
+  const fresh = regenerate === true; // click handlers pass an Event: ignore it
   const btn = $('#btn-quiz');
   btnLabel(btn, 'Generating...');
+  const newBtn = $('#btn-quiz-new');
+  if (newBtn) newBtn.disabled = true;
   try {
-    const res = await fetch(`/api/quiz/${state.jobId}`);
+    const res = await fetch(`/api/quiz/${state.jobId}${fresh ? '?regenerate=true' : ''}`);
     const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Quiz generation failed');
     showSection('quiz-section');
     let html = '';
     if (data.questions?.length) {
@@ -752,6 +758,7 @@ async function loadQuiz() {
     $('#quiz-content').innerHTML = html || '<div class="empty-state"><p>Could not generate quiz</p></div>';
     state._quizData = data;
   } catch (err) { toast('Quiz generation failed', 'error'); }
+  if (newBtn) newBtn.disabled = false;
   btnLabel(btn, 'Quiz');
 }
 
@@ -775,17 +782,19 @@ async function loadCoach() {
   try {
     const res = await fetch(`/api/coach/${state.jobId}`);
     const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     showSection('coach-section');
-    let html = `<div class="score-ring grade-${(data.grade||'c').toLowerCase()}" style="margin-bottom:var(--space-lg)">${data.grade}</div>`;
+    const grade = escapeHtml(String(data.grade || 'N/A'));
+    let html = `<div class="score-ring grade-${grade.toLowerCase().replace(/[^a-z]/g, '')}" style="margin-bottom:var(--space-lg)">${grade}</div>`;
     if (Array.isArray(data.tips)) {
       data.tips.forEach(t => {
         const tip = t.tip || t;
         const cat = t.category || 'general';
-        html += `<div class="analytics-card" style="margin-bottom:var(--space-sm)"><div class="analytics-stat"><span class="stat-label">${cat}</span><span class="stat-value">${escapeHtml(typeof tip === 'string' ? tip : JSON.stringify(tip))}</span></div></div>`;
+        html += `<div class="analytics-card" style="margin-bottom:var(--space-sm)"><div class="analytics-stat"><span class="stat-label">${escapeHtml(cat)}</span><span class="stat-value">${escapeHtml(typeof tip === 'string' ? tip : JSON.stringify(tip))}</span></div></div>`;
       });
     }
     $('#coach-content').innerHTML = html;
-  } catch (err) { toast('Coach failed: ' + err.message, 'error'); }
+  } catch (err) { toast('AI Coach: ' + err.message, 'error'); }
   btnLabel(btn, 'AI Coach');
 }
 
@@ -797,12 +806,13 @@ async function loadReadingList() {
   try {
     const res = await fetch(`/api/reading-list/${state.jobId}`);
     const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     showSection('reading-section');
     const list = data.reading_list || [];
     if (!list.length) {
       $('#reading-content').innerHTML = '<div class="empty-state"><p>No reading suggestions generated</p></div>';
     } else {
-      $('#reading-content').innerHTML = list.map(r => `<div class="analytics-card" style="margin-bottom:var(--space-sm)"><div class="analytics-card-header"><span class="icon">${r.type==='book'?'📕':r.type==='article'?'📰':r.type==='video'?'🎥':r.type==='course'?'🎓':'📄'}</span><h4>${escapeHtml(r.title)}</h4></div><div class="analytics-stat"><span class="stat-label">Author</span><span class="stat-value">${escapeHtml(r.author||'N/A')}</span></div><div class="analytics-stat"><span class="stat-label">Type</span><span class="stat-value">${r.type}</span></div>${r.relevance?`<div style="margin-top:var(--space-sm);font-size:0.8rem;color:var(--text-muted)">${escapeHtml(r.relevance)}</div>`:''}${r.url?`<a href="${r.url}" target="_blank" class="concept-link" style="display:block;margin-top:var(--space-sm)">🔗 View Resource →</a>`:''}</div>`).join('');
+      $('#reading-content').innerHTML = list.map(r => `<div class="analytics-card" style="margin-bottom:var(--space-sm)"><div class="analytics-card-header"><span class="icon">${r.type==='book'?'📕':r.type==='article'?'📰':r.type==='video'?'🎥':r.type==='course'?'🎓':'📄'}</span><h4>${escapeHtml(r.title)}</h4></div><div class="analytics-stat"><span class="stat-label">Author</span><span class="stat-value">${escapeHtml(r.author||'N/A')}</span></div><div class="analytics-stat"><span class="stat-label">Type</span><span class="stat-value">${escapeHtml(r.type || '')}</span></div>${r.relevance?`<div style="margin-top:var(--space-sm);font-size:0.8rem;color:var(--text-muted)">${escapeHtml(r.relevance)}</div>`:''}${safeHttpUrl(r.url)?`<a href="${escapeHtml(safeHttpUrl(r.url))}" target="_blank" rel="noopener noreferrer" class="concept-link" style="display:block;margin-top:var(--space-sm)">🔗 View Resource →</a>`:''}</div>`).join('');
     }
   } catch (err) { toast('Reading list failed', 'error'); }
   btnLabel(btn, 'Reading');
@@ -985,6 +995,12 @@ function hideSection(id) { $(`#${id}`)?.classList.add('hidden'); }
 function showError(msg) { $('#error-text').textContent = msg; showSection('error-section'); hideSection('processing-section'); }
 function formatTime(s) { return `${Math.floor(s/60)}:${Math.floor(s%60).toString().padStart(2,'0')}`; }
 function escapeHtml(str) { const d = document.createElement('div'); d.textContent = str || ''; return d.innerHTML; }
+// Links written by the AI are untrusted (a video's transcript can steer it):
+// only plain http(s) URLs may become clickable, never javascript: and friends.
+function safeHttpUrl(url) {
+  try { const u = new URL(String(url || '')); return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : ''; }
+  catch (e) { return ''; }
+}
 
 // Update an icon button's text without destroying its SVG icon
 function btnLabel(btn, text) {

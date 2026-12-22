@@ -98,13 +98,16 @@ async def build_mindmap(result: dict, use_llm: bool = True) -> dict:
             logger.warning(f"Mindmap LLM path failed, using deterministic fallback: {e}")
             tree = None
 
+    # "source" tells callers whether the LLM produced the tree; the API caches
+    # only LLM trees, so a fallback outline is retried next time.
+    source = "llm" if tree is not None else "outline"
     try:
         if tree is None:
             tree = _deterministic_tree(result, title)
-        return _payload(title, tree)
+        return {**_payload(title, tree), "source": source}
     except Exception as e:  # HARD RULE: an optional feature never crashes a caller
         logger.warning(f"Mindmap build failed for {result.get('job_id')!r}: {e}")
-        return _empty_payload(title)
+        return {**_empty_payload(title), "source": "outline"}
 
 
 def build_mindmap_sync(result: dict) -> dict:
