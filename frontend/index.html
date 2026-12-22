@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/static/index.css?v=4">
     <link rel="stylesheet" href="/static/features.css?v=1">
     <link rel="stylesheet" href="/static/auth.css?v=1">
+    <link rel="stylesheet" href="/static/notes-editor.css?v=1">
     <link rel="manifest" href="/static/manifest.json">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
@@ -315,6 +316,7 @@
 
                 <div class="result-tabs" id="main-result-tabs">
                     <button class="result-tab active" data-tab="notes" id="rtab-notes"><svg class="icon-svg"><use href="#i-notes"/></svg> Notes</button>
+                    <button class="result-tab" data-tab="mynotes" id="rtab-mynotes">📌 My Notes <span class="count" id="ann-count">0</span></button>
                     <button class="result-tab" data-tab="timestamps" id="rtab-timestamps"><svg class="icon-svg"><use href="#i-clock"/></svg> Timestamps <span class="count" id="ts-count">0</span></button>
                     <button class="result-tab" data-tab="actions" id="rtab-actions"><svg class="icon-svg"><use href="#i-check"/></svg> Actions <span class="count" id="act-count">0</span></button>
                     <button class="result-tab" data-tab="quotes" id="rtab-quotes"><svg class="icon-svg"><use href="#i-quote"/></svg> Quotes <span class="count" id="qt-count">0</span></button>
@@ -326,7 +328,8 @@
                     <button class="result-tab" data-tab="emotion" id="rtab-emotion">📈 Tone</button>
                 </div>
 
-                <div class="tab-panel active" id="panel-notes"><div class="notes-content" id="notes-content"><div class="empty-state"><span class="icon">📝</span><p>Notes will appear here after processing</p></div></div></div>
+                <div class="tab-panel active" id="panel-notes"><div class="notes-toolbar hidden" id="notes-toolbar"></div><div class="notes-editor hidden" id="notes-editor"></div><div class="notes-content" id="notes-content"><div class="empty-state"><span class="icon">📝</span><p>Notes will appear here after processing</p></div></div></div>
+                <div class="tab-panel" id="panel-mynotes"><div id="mynotes-content"></div></div>
                 <div class="tab-panel" id="panel-timestamps"><div class="timestamps-list" id="timestamps-list"></div></div>
                 <div class="tab-panel" id="panel-actions"><div class="actions-list" id="actions-list"></div></div>
                 <div class="tab-panel" id="panel-quotes"><div class="quotes-list" id="quotes-list"></div></div>
@@ -405,6 +408,7 @@
     <script src="/static/auth.js?v=1"></script>
     <script src="/static/app.js?v=8"></script>
     <script src="/static/features.js?v=1"></script>
+    <script src="/static/notes-editor.js?v=1"></script>
     <script>
         if ('serviceWorker' in navigator) {
             navigator.serviceWorker.register('/static/sw.js').catch(() => {});

@@ -71,13 +71,13 @@ def init_db():
 
             INSERT OR IGNORE INTO folders (name, created_at) VALUES ('default', strftime('%s', 'now'));
 
-            -- Full-text search index
+            -- Full-text search index (stores its text so job_id can be read
+            -- back for the JOIN and rows can be deleted)
             CREATE VIRTUAL TABLE IF NOT EXISTS jobs_fts USING fts5(
-                job_id,
+                job_id UNINDEXED,
                 title,
                 transcript,
                 notes,
-                content='',
                 tokenize='porter'
             );
 
@@ -87,10 +87,51 @@ def init_db():
                 user_id INTEGER,
                 created_at REAL NOT NULL
             );
+
+            -- Personal notes pinned to a moment in the video
+            CREATE TABLE IF NOT EXISTS annotations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                user_id INTEGER,
+                seconds REAL NOT NULL DEFAULT 0,
+                text TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_annotations_job ON annotations(job_id, seconds);
         """)
         _add_column_if_missing(conn, "jobs", "user_id", "INTEGER")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id)")
+        _rebuild_contentless_fts(conn)
     logger.info(f"Database initialized at {DB_PATH}")
+
+
+def _rebuild_contentless_fts(conn):
+    """Replace the old contentless index (content='') with one that keeps text.
+
+    A contentless FTS5 table returns NULL for every column, so search's JOIN on
+    job_id never matched (search always came back empty) and DELETE ... WHERE
+    job_id = ? silently removed nothing. Rebuilt once from the jobs table.
+    """
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'jobs_fts'").fetchone()
+    if not row or "content=''" not in (row["sql"] or "").replace(" ", ""):
+        return
+    logger.info("Rebuilding full-text index (old contentless table could not be searched)")
+    conn.execute("DROP TABLE jobs_fts")
+    conn.execute("""
+        CREATE VIRTUAL TABLE jobs_fts USING fts5(
+            job_id UNINDEXED, title, transcript, notes, tokenize='porter'
+        )
+    """)
+    for job in conn.execute("SELECT id, title, transcript, result_json FROM jobs").fetchall():
+        try:
+            notes = (json.loads(job["result_json"] or "{}") or {}).get("notes", "") or ""
+        except ValueError:
+            notes = ""
+        conn.execute(
+            "INSERT INTO jobs_fts (job_id, title, transcript, notes) VALUES (?, ?, ?, ?)",
+            (job["id"], job["title"], (job["transcript"] or "")[:50000], notes[:20000]),
+        )
 
 
 def _add_column_if_missing(conn, table: str, column: str, decl: str):
@@ -131,10 +172,11 @@ def save_job(job_id: str, title: str, url: str, language: str,
             user_id,
         ))
 
-        # Index for FTS
+        # Index for FTS (delete first: FTS rows have no key to REPLACE on)
         notes = result.get("notes", "")
+        conn.execute("DELETE FROM jobs_fts WHERE job_id = ?", (job_id,))
         conn.execute("""
-            INSERT OR REPLACE INTO jobs_fts (job_id, title, transcript, notes)
+            INSERT INTO jobs_fts (job_id, title, transcript, notes)
             VALUES (?, ?, ?, ?)
         """, (job_id, title, transcript[:50000], notes[:20000]))
 
@@ -238,6 +280,7 @@ def delete_job(job_id: str):
         conn.execute("DELETE FROM tags WHERE job_id = ?", (job_id,))
         conn.execute("DELETE FROM jobs_fts WHERE job_id = ?", (job_id,))
         conn.execute("DELETE FROM share_links WHERE job_id = ?", (job_id,))
+        conn.execute("DELETE FROM annotations WHERE job_id = ?", (job_id,))
 
 
 def search_jobs(query: str, limit: int = 20, user_id: Optional[int] = None) -> list[dict]:
@@ -328,6 +371,7 @@ def purge_old_jobs(days: int = 30) -> int:
             conn.execute("DELETE FROM tags WHERE job_id = ?", (job_id,))
             conn.execute("DELETE FROM jobs_fts WHERE job_id = ?", (job_id,))
             conn.execute("DELETE FROM share_links WHERE job_id = ?", (job_id,))
+            conn.execute("DELETE FROM annotations WHERE job_id = ?", (job_id,))
 
             # Delete physical folders safely
             import shutil
@@ -355,3 +399,73 @@ def resolve_share_link(token: str) -> Optional[str]:
     with get_db() as conn:
         row = conn.execute("SELECT job_id FROM share_links WHERE token = ?", (token,)).fetchone()
     return row["job_id"] if row else None
+
+
+
+# ─── Edited notes ─────────────────────────────────────────────────
+
+def update_job_result(job_id: str, result: dict) -> bool:
+    """Replace a stored job's result JSON and re-index its notes for search."""
+    notes = result.get("notes", "") or ""
+    with get_db() as conn:
+        cur = conn.execute(
+            "UPDATE jobs SET result_json = ? WHERE id = ?",
+            (json.dumps(result, ensure_ascii=False), job_id),
+        )
+        if cur.rowcount == 0:
+            return False
+        row = conn.execute("SELECT title, transcript FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        conn.execute("DELETE FROM jobs_fts WHERE job_id = ?", (job_id,))
+        conn.execute(
+            "INSERT INTO jobs_fts (job_id, title, transcript, notes) VALUES (?, ?, ?, ?)",
+            (job_id, row["title"], (row["transcript"] or "")[:50000], notes[:20000]),
+        )
+    return True
+
+
+# ─── Annotations ──────────────────────────────────────────────────
+
+def list_annotations(job_id: str) -> list[dict]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, seconds, text, created_at, updated_at FROM annotations "
+            "WHERE job_id = ? ORDER BY seconds, id", (job_id,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_annotation(job_id: str, user_id: Optional[int], seconds: float, text: str) -> dict:
+    now = time.time()
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO annotations (job_id, user_id, seconds, text, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)", (job_id, user_id, seconds, text, now, now)
+        )
+        ann_id = cur.lastrowid
+    return {"id": ann_id, "seconds": seconds, "text": text, "created_at": now, "updated_at": now}
+
+
+def update_annotation(job_id: str, ann_id: int, seconds: Optional[float], text: Optional[str]) -> Optional[dict]:
+    """Edit one annotation of this job. None if it does not exist (or is another job's)."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT id, seconds, text, created_at FROM annotations WHERE id = ? AND job_id = ?",
+            (ann_id, job_id),
+        ).fetchone()
+        if not row:
+            return None
+        new_seconds = row["seconds"] if seconds is None else seconds
+        new_text = row["text"] if text is None else text
+        now = time.time()
+        conn.execute(
+            "UPDATE annotations SET seconds = ?, text = ?, updated_at = ? WHERE id = ?",
+            (new_seconds, new_text, now, ann_id),
+        )
+    return {"id": ann_id, "seconds": new_seconds, "text": new_text,
+            "created_at": row["created_at"], "updated_at": now}
+
+
+def delete_annotation(job_id: str, ann_id: int) -> bool:
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM annotations WHERE id = ? AND job_id = ?", (ann_id, job_id))
+    return cur.rowcount > 0

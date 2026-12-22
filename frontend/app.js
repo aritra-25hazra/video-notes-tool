@@ -76,7 +76,7 @@ async function loadSharedResults(token) {
     state.results = data;
     renderResults(data);
     ['summary-section', 'results-section'].forEach(showSection);
-    ['quotes', 'mindmap', 'slides', 'emotion'].forEach((t) => $(`#rtab-${t}`)?.classList.add('hidden'));
+    ['mynotes', 'quotes', 'mindmap', 'slides', 'emotion'].forEach((t) => $(`#rtab-${t}`)?.classList.add('hidden'));
     const banner = document.createElement('div');
     banner.className = 'share-banner';
     banner.innerHTML = 'You are viewing shared notes (read-only). <a href="/app">Make your own with VideoNotes AI →</a>';
@@ -393,6 +393,7 @@ function renderResults(data) {
   renderConcepts(content.concepts || []);
   loadQuotes();
   if (typeof window.renderFeatureTabs === 'function') window.renderFeatureTabs(data);
+  if (window.NotesEditor) window.NotesEditor.onResults(data);
 }
 
 // ─── Render Functions ─────────────────────────────────────

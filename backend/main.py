@@ -48,6 +48,7 @@ import languages
 from models import (
     Language, ProcessingStage, ProcessRequest,
     ProcessingStatus, ChatMessage, ChatResponse,
+    NotesUpdate, AnnotationCreate, AnnotationUpdate,
 )
 from services import video_service, transcription, llm_processor, rag_service
 from services import analytics_service, content_service
@@ -378,7 +379,7 @@ async def export_markdown(job_id: str):
     if not result:
         raise HTTPException(400, "No results available")
 
-    md = _build_markdown_export(result)
+    md = _build_markdown_export(result, db.list_annotations(job_id))
     return JSONResponse({"markdown": md, "filename": f"{result['title']}_notes.md"})
 
 
@@ -567,8 +568,8 @@ async def _process_pipeline(
         update_job(job_id, ProcessingStage.FAILED, str(e))
 
 
-def _build_markdown_export(result: dict) -> str:
-    """Build a Markdown export of the results."""
+def _build_markdown_export(result: dict, annotations: Optional[list] = None) -> str:
+    """Build a Markdown export of the results (plus the user's pinned notes)."""
     md = f"# {result['title']}\n\n"
 
     if result.get("duration"):
@@ -594,6 +595,11 @@ def _build_markdown_export(result: dict) -> str:
         icon = "🔴" if priority == "high" else "🟡" if priority == "medium" else "🟢"
         category = action.get("category", "todo")
         md += f"- {icon} **[{category.upper()}]** {action.get('task', '')} *(Priority: {priority})*\n"
+
+    if annotations:
+        md += "\n---\n\n## 📌 My Notes\n\n"
+        for ann in annotations:
+            md += f"- **[{transcription.format_timestamp(ann['seconds'])}]** {ann['text']}\n"
 
     return md
 
@@ -1102,11 +1108,14 @@ async def get_shared_result(token: str):
     if not job_id:
         raise HTTPException(404, "Share link not found or expired")
     if job_id in jobs and jobs[job_id].get("result"):
-        return jobs[job_id]["result"]
-    job = db.get_job(job_id)
-    if job:
-        return job.get("result_json", {})
-    raise HTTPException(404, "Results not found")
+        result = jobs[job_id]["result"]
+    else:
+        job = db.get_job(job_id)
+        if not job:
+            raise HTTPException(404, "Results not found")
+        result = job.get("result_json", {})
+    # Viewers see the notes as they stand now, not the AI draft they replaced.
+    return {k: v for k, v in result.items() if k != "notes_original"}
 
 
 # ─── Key Quotes ──────────────────────────────────────────────────
@@ -1695,6 +1704,99 @@ async def get_emotion_arc(job_id: str, bucket_seconds: float = 60.0):
     return await loop.run_in_executor(
         None, emotion_service.analyze_emotion_arc, segments, bucket_seconds
     )
+
+
+# ─── Editable notes ───────────────────────────────────────────────
+
+def _save_result(job_id: str, result: dict) -> None:
+    """Write a changed result everywhere it is read from: memory, disk, DB."""
+    if job_id in jobs and jobs[job_id].get("result") is not None:
+        jobs[job_id]["result"] = result
+    result_path = settings.jobs_dir / job_id / "result.json"
+    if result_path.parent.exists():
+        result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2))
+    db.update_job_result(job_id, result)
+
+
+def _notes_state(result: dict) -> dict:
+    return {
+        "notes": result.get("notes", ""),
+        "notes_version": int(result.get("notes_version", 0)),
+        "edited": "notes_original" in result,
+        "notes_edited_at": result.get("notes_edited_at"),
+    }
+
+
+# These handlers never await between reading the version and saving, so two
+# requests cannot interleave on the event loop and both pass the check.
+@app.put("/api/notes/{job_id}", dependencies=JobAccess)
+async def update_notes(job_id: str, body: NotesUpdate):
+    """Save the user's edited notes. 409 if another tab saved since base_version."""
+    result = dict(_load_result_any(job_id))
+    current = int(result.get("notes_version", 0))
+    if body.base_version != current:
+        raise HTTPException(409, {
+            "message": "These notes were changed in another tab or window.",
+            **_notes_state(result),
+        })
+    if "notes_original" not in result:
+        result["notes_original"] = result.get("notes", "")  # keep the AI draft for "restore"
+    result["notes"] = body.notes
+    result["summary"] = body.notes[:500]
+    result["notes_version"] = current + 1
+    result["notes_edited_at"] = time.time()
+    _save_result(job_id, result)
+    return _notes_state(result)
+
+
+@app.post("/api/notes/{job_id}/revert", dependencies=JobAccess)
+async def revert_notes(job_id: str):
+    """Throw away edits and restore the AI-generated notes."""
+    result = dict(_load_result_any(job_id))
+    if "notes_original" not in result:
+        raise HTTPException(400, "These notes have not been edited")
+    result["notes"] = result.pop("notes_original")
+    result["summary"] = result["notes"][:500]
+    result.pop("notes_edited_at", None)
+    result["notes_version"] = int(result.get("notes_version", 0)) + 1
+    _save_result(job_id, result)
+    return _notes_state(result)
+
+
+# ─── Annotations: personal notes pinned to a moment ───────────────
+
+@app.get("/api/annotations/{job_id}", dependencies=JobAccess)
+async def list_annotations(job_id: str):
+    _load_result_any(job_id)  # 404 for unknown jobs, also in single-user mode
+    return {"annotations": db.list_annotations(job_id)}
+
+
+@app.post("/api/annotations/{job_id}", dependencies=JobAccess)
+async def add_annotation(job_id: str, body: AnnotationCreate, user: dict = Depends(current_user)):
+    _load_result_any(job_id)
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(422, "Note text is empty")
+    return db.add_annotation(job_id, owner_of(user), round(body.seconds, 2), text)
+
+
+@app.patch("/api/annotations/{job_id}/{ann_id}", dependencies=JobAccess)
+async def edit_annotation(job_id: str, ann_id: int, body: AnnotationUpdate):
+    text = body.text.strip() if body.text is not None else None
+    if text == "":
+        raise HTTPException(422, "Note text is empty")
+    seconds = round(body.seconds, 2) if body.seconds is not None else None
+    updated = db.update_annotation(job_id, ann_id, seconds, text)
+    if not updated:
+        raise HTTPException(404, "Note not found")
+    return updated
+
+
+@app.delete("/api/annotations/{job_id}/{ann_id}", dependencies=JobAccess)
+async def remove_annotation(job_id: str, ann_id: int):
+    if not db.delete_annotation(job_id, ann_id):
+        raise HTTPException(404, "Note not found")
+    return {"ok": True}
 
 
 # ─── Serve Frontend ───────────────────────────────────────────────

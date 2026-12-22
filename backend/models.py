@@ -1,5 +1,5 @@
 """Pydantic models for API requests and responses."""
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 from enum import Enum
 
@@ -135,3 +135,25 @@ class GlobalSearchResult(BaseModel):
     time_range: str
     start: float
     score: float
+
+
+# ─── Editable notes & annotations ─────────────────────────────────
+
+MAX_NOTES_CHARS = 200_000
+MAX_ANNOTATION_CHARS = 5_000
+
+
+class NotesUpdate(BaseModel):
+    notes: str = Field(..., max_length=MAX_NOTES_CHARS)
+    # notes_version the editor started from; a mismatch means another tab saved first.
+    base_version: int = 0
+
+
+class AnnotationCreate(BaseModel):
+    seconds: float = Field(0, ge=0, le=86_400)
+    text: str = Field(..., min_length=1, max_length=MAX_ANNOTATION_CHARS)
+
+
+class AnnotationUpdate(BaseModel):
+    seconds: Optional[float] = Field(None, ge=0, le=86_400)
+    text: Optional[str] = Field(None, min_length=1, max_length=MAX_ANNOTATION_CHARS)
