@@ -194,6 +194,53 @@ def get_user(user_id: int) -> Optional[dict]:
     return dict(row) if row else None
 
 
+def user_exists(user_id) -> bool:
+    """Session tokens are signed, not stored: this is what makes a deleted
+    account's token stop working."""
+    conn = _get_conn()
+    try:
+        return conn.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is not None
+    finally:
+        conn.close()
+
+
+def check_password(user_id: int, password: str) -> bool:
+    conn = _get_conn()
+    try:
+        row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+    finally:
+        conn.close()
+    return bool(row) and verify_password(password or "", row["password_hash"])
+
+
+def sole_admin(user_id: int) -> bool:
+    """True when this user is the only admin and other accounts exist, so
+    deleting it would leave nobody able to administer the server."""
+    conn = _get_conn()
+    try:
+        role = conn.execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not role or role["role"] != "admin":
+            return False
+        admins = conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0]
+        others = conn.execute("SELECT COUNT(*) FROM users WHERE id != ?", (user_id,)).fetchone()[0]
+    finally:
+        conn.close()
+    return admins == 1 and others > 0
+
+
+def delete_user(user_id: int) -> None:
+    """Remove an account: its row, API keys and audit entries (they hold IP
+    addresses). The caller deletes the account's videos and other data first."""
+    conn = _get_conn()
+    try:
+        conn.execute("DELETE FROM api_keys WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM audit_log WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def create_token(user_id: int, username: str, role: str) -> str:
     payload = {
         "user_id": user_id,

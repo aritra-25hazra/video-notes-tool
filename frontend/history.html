@@ -5,13 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>History — VideoNotes AI</title>
   <meta name="description" content="Browse all your past processed videos.">
-  <link rel="stylesheet" href="/static/index.css?v=3">
+  <link rel="stylesheet" href="/static/index.css?v=5">
   <link rel="stylesheet" href="/static/auth.css?v=1">
   <link rel="stylesheet" href="/static/tasks.css?v=1">
   <link rel="stylesheet" href="/static/exam.css?v=1">
-  <script src="/static/auth.js?v=1"></script>
+  <link rel="stylesheet" href="/static/privacy.css?v=1">
+  <script src="/static/auth.js?v=2"></script>
   <script src="/static/tasks.js?v=1"></script>
   <script src="/static/exam.js?v=1"></script>
+  <script src="/static/privacy.js?v=1"></script>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
 </head>
 <body>
@@ -58,6 +60,10 @@
         <p>Loading your video history...</p>
       </div>
     </div>
+
+    <footer class="pv-footer">
+      <button type="button" id="privacy-open">🔒 Privacy &amp; data</button>
+    </footer>
   </div>
 
   <script>

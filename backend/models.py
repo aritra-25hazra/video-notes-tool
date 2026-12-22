@@ -207,3 +207,12 @@ class NotionConnect(BaseModel):
     # Omit the token to keep the saved one and only change where exports go.
     token: Optional[str] = Field(None, max_length=300)
     parent: str = Field(..., min_length=1, max_length=2000)
+
+
+class AccountErase(BaseModel):
+    """Delete all of the caller's data, and optionally the account itself.
+    password confirms it when accounts are on; with AUTH_DISABLED, confirm
+    must be "DELETE"."""
+    password: Optional[str] = Field(None, max_length=200)
+    confirm: Optional[str] = Field(None, max_length=20)
+    delete_account: bool = False

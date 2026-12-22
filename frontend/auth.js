@@ -143,6 +143,7 @@
         el('span', { class: 'account-role', text: VNAuth.user.role === 'admin' ? 'Admin' : 'Member' }),
       ]),
       el('button', { class: 'account-item', role: 'menuitem', type: 'button', text: 'Extension & API keys', on: { click: openKeys } }),
+      el('button', { class: 'account-item', role: 'menuitem', type: 'button', text: 'Privacy & data', on: { click: () => window.VNPrivacy?.open() } }),
       el('button', { class: 'account-item', role: 'menuitem', type: 'button', text: 'Sign out', on: { click: logout } }),
     ]);
 

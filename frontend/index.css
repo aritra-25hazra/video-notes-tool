@@ -247,6 +247,7 @@ h1, h2, h3, h4, .outfit { font-family: 'Outfit', sans-serif; font-weight: 700; l
 .upload-area .label strong { color: var(--text-primary); }
 .upload-area input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .upload-file-name { margin-top: var(--space-md); color: var(--text-primary); font-size: 0.9rem; font-family: 'JetBrains Mono', monospace; background: var(--bg-glass); border: 1px solid var(--border); border-radius: var(--radius-full); padding: 4px 12px; display: inline-block; }
+.upload-file-name.too-big { color: #f87171; border-color: rgba(248,113,113,0.5); }
 
 .hidden { display: none !important; }
 

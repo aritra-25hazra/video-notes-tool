@@ -789,3 +789,32 @@ def delete_integration(owner_key: int, provider: str) -> bool:
     with get_db() as conn:
         cur = conn.execute("DELETE FROM integrations WHERE owner_key = ? AND provider = ?", (owner_key, provider))
     return cur.rowcount > 0
+
+
+def delete_integrations(owner_key: int) -> int:
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM integrations WHERE owner_key = ?", (owner_key,))
+    return cur.rowcount
+
+
+# ─── Privacy: everything one owner has stored ────────────────────
+
+def user_data_counts(user_id: Optional[int]) -> dict:
+    """What "delete all my data" would remove, by kind. user_id=None (auth
+    disabled) counts everything."""
+    owner, params = _owner_sql(user_id)
+    per_job = {
+        "tasks": "tasks",
+        "pinned_notes": "annotations",
+        "share_links": "share_links",
+    }
+    with get_db() as conn:
+        def count(sql: str) -> int:
+            return conn.execute(sql.format(owner=owner), params).fetchone()[0]
+
+        counts = {"videos": count("SELECT COUNT(*) FROM jobs WHERE {owner}")}
+        for key, table in per_job.items():
+            counts[key] = count(f"SELECT COUNT(*) FROM {table} t JOIN jobs ON jobs.id = t.job_id WHERE {{owner}}")
+        counts["exams"] = count("SELECT COUNT(*) FROM exam_attempts t JOIN jobs ON jobs.id = t.job_id "
+                                "WHERE {owner} AND t.submitted_at IS NOT NULL")
+    return counts

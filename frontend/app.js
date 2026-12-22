@@ -25,6 +25,7 @@ const state = {
   voiceRecorder: null,
   voiceChunks: [],
   voiceRecording: false,
+  maxUploadMb: 500, // the server's default until /api/limits answers
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -50,6 +51,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return;
   }
   checkOnboarding();
+  loadLimits();
 
   // Load existing job from URL if present
   const params = new URLSearchParams(window.location.search);
@@ -223,9 +225,41 @@ function setupFileUpload() {
   if (!dropZone || !fileInput) return;
   ['dragenter', 'dragover'].forEach(e => dropZone.addEventListener(e, ev => { ev.preventDefault(); dropZone.classList.add('dragover'); }));
   ['dragleave', 'drop'].forEach(e => dropZone.addEventListener(e, ev => { ev.preventDefault(); dropZone.classList.remove('dragover'); }));
-  dropZone.addEventListener('drop', ev => { const f = ev.dataTransfer.files; if (f.length) { fileInput.files = f; showFileName(f[0].name); } });
-  fileInput.addEventListener('change', () => { if (fileInput.files.length) showFileName(fileInput.files[0].name); });
-  function showFileName(name) { const el = $('#file-name'); el.textContent = `📎 ${name}`; el.classList.remove('hidden'); }
+  dropZone.addEventListener('drop', ev => { const f = ev.dataTransfer.files; if (f.length) { fileInput.files = f; showPicked(f[0]); } });
+  fileInput.addEventListener('change', () => { if (fileInput.files.length) showPicked(fileInput.files[0]); });
+  function showPicked(file) {
+    const el = $('#file-name');
+    const big = uploadTooBig(file.size);
+    el.textContent = `📎 ${file.name} · ${sizeLabel(file.size)}${big ? ` — over the ${state.maxUploadMb} MB limit` : ''}`;
+    el.classList.toggle('too-big', big);
+    el.classList.remove('hidden');
+    if (big) toast(uploadLimitMessage(file.name, file.size), 'error');
+  }
+}
+
+// ─── Upload limit ────────────────────────────────────────
+// Checked here so a too-large file fails at once instead of after uploading;
+// the server enforces the same limit.
+async function loadLimits() {
+  await Promise.resolve(window.VNAuth?.ready);
+  try {
+    const res = await fetch('/api/limits');
+    if (res.ok) state.maxUploadMb = (await res.json()).max_upload_mb || state.maxUploadMb;
+  } catch (e) { /* keep the default */ }
+  const hint = $('#upload-limit');
+  if (hint) hint.textContent = `MP4, MOV, MKV, MP3, WAV, M4A (max ${state.maxUploadMb} MB)`;
+}
+
+function uploadTooBig(bytes) { return bytes > state.maxUploadMb * 1024 * 1024; }
+
+function sizeLabel(bytes) {
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
+  return mb >= 10 ? `${Math.round(mb)} MB` : `${Math.max(mb, 0.1).toFixed(1)} MB`;
+}
+
+function uploadLimitMessage(name, bytes) {
+  return `${name} is ${sizeLabel(bytes)}. The upload limit is ${state.maxUploadMb} MB.`;
 }
 
 // ─── Live Recording ──────────────────────────────────────
@@ -289,10 +323,12 @@ async function startProcessing() {
   } else if (state.inputMode === 'upload') {
     const file = $('#file-input').files[0];
     if (!file) { toast('Please select a file', 'error'); return; }
+    if (uploadTooBig(file.size)) { toast(uploadLimitMessage(file.name, file.size), 'error'); return; }
     formData.append('file', file);
   } else if (state.inputMode === 'record') {
     if (!state.recordChunks.length) { toast('Please record something first', 'error'); return; }
     const blob = new Blob(state.recordChunks, { type: 'audio/webm' });
+    if (uploadTooBig(blob.size)) { toast(uploadLimitMessage('The recording', blob.size), 'error'); return; }
     formData.append('file', blob, 'recording.webm');
   }
 
@@ -304,7 +340,12 @@ async function startProcessing() {
 
   try {
     const res = await fetch('/api/process', { method: 'POST', body: formData });
-    if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Processing failed'); }
+    if (!res.ok) {
+      let detail = '';
+      try { detail = (await res.json()).detail; } catch (e) { /* a proxy's HTML error page */ }
+      if (!detail && res.status === 413) detail = `That file is larger than the ${state.maxUploadMb} MB upload limit.`;
+      throw new Error(detail || `Processing failed (${res.status})`);
+    }
     const data = await res.json();
     state.jobId = data.job_id;
     startPolling();

@@ -50,13 +50,14 @@ from models import (
     Language, ProcessingStage, ProcessRequest,
     ProcessingStatus, ChatMessage, ChatResponse,
     NotesUpdate, AnnotationCreate, AnnotationUpdate, TaskCreate, TaskUpdate,
-    ExamStart, ExamSubmit, NotionConnect,
+    ExamStart, ExamSubmit, NotionConnect, AccountErase,
 )
 from services import video_service, transcription, llm_processor, rag_service
 from services import analytics_service, content_service, task_service, exam_service
 from services import doc_export, notion_service, secret_box
 import database as db
 import security
+import body_limit
 from security import current_user, require_admin, owner_of
 from services import auth_service
 
@@ -118,6 +119,25 @@ async def audit_log_middleware(request: Request, call_next):
             client_ip = request.client.host if request.client else "unknown"
             logger.info(f"[AUDIT] {client_ip} | {request.method} {request.url.path} | Status: {status_code} | Time: {process_time:.3f}s")
     return response
+
+
+# ─── Request size limits ───────────────────────────────────────────
+VOICE_CLIP_MAX_MB = 25
+DEFAULT_BODY_MAX_MB = 2  # JSON and forms; notes (200k characters) fit easily
+
+
+def _body_limit(path: str) -> tuple:
+    if path == "/api/process":
+        mb = settings.max_upload_mb
+        # +1 MB: the form fields and multipart boundaries around the file
+        return (mb + 1) * body_limit.MB, f"That file is larger than the {mb} MB upload limit."
+    if path == "/api/transcribe-audio":
+        return (VOICE_CLIP_MAX_MB + 1) * body_limit.MB, f"Recording too large (max {VOICE_CLIP_MAX_MB} MB)."
+    return DEFAULT_BODY_MAX_MB * body_limit.MB, "Request too large."
+
+
+# Added last, so it is the outermost middleware: nothing reads a body before it.
+app.add_middleware(body_limit.BodySizeLimit, limit_for=_body_limit)
 
 # ─── Init Database ─────────────────────────────────────────────────
 db.init_db()
@@ -306,6 +326,16 @@ async def process_video(
     job_dir = settings.jobs_dir / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
 
+    # Save the upload now, while the request is open: the pipeline runs after
+    # the response, when Starlette has already closed the uploaded file.
+    upload_path = None
+    if file is not None and not url:
+        try:
+            upload_path = await _save_upload(file, job_dir)
+        except BaseException:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
+
     lang = Language.coerce(language)
 
     jobs[job_id] = {
@@ -320,9 +350,44 @@ async def process_video(
     update_job(job_id, ProcessingStage.QUEUED)
 
     # Start background processing
-    jobs[job_id]["task"] = asyncio.create_task(_process_pipeline(job_id, url, file, lang, job_dir, note_style))
+    jobs[job_id]["task"] = asyncio.create_task(_process_pipeline(job_id, url, upload_path, lang, job_dir, note_style))
 
     return {"job_id": job_id, "message": "Processing started"}
+
+
+# Extensions an upload keeps (others are dropped; ffmpeg reads the content anyway).
+_MEDIA_SUFFIXES = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".mpeg", ".mpg", ".3gp", ".wmv",
+                   ".flv", ".ts", ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".flac"}
+
+
+async def _save_upload(file: UploadFile, job_dir: Path) -> Path:
+    """Copy an uploaded video or audio file into the job directory, off the
+    event loop. The name is ours ("source" + the original extension): the
+    client's filename could be "..", or clash with files the pipeline writes."""
+    limit = settings.max_upload_mb * body_limit.MB
+    if file.size is not None and file.size > limit:
+        raise HTTPException(413, f"That file is larger than the {settings.max_upload_mb} MB upload limit.")
+    suffix = Path(file.filename or "").suffix.lower()
+    dest = job_dir / ("source" + (suffix if suffix in _MEDIA_SUFFIXES else ""))
+
+    def copy() -> int:
+        file.file.seek(0)
+        with dest.open("wb") as out:
+            shutil.copyfileobj(file.file, out, body_limit.MB)
+        return dest.stat().st_size
+
+    size = await asyncio.get_event_loop().run_in_executor(None, copy)
+    if size == 0:
+        raise HTTPException(400, "The uploaded file is empty.")
+    if size > limit:
+        raise HTTPException(413, f"That file is larger than the {settings.max_upload_mb} MB upload limit.")
+    return dest
+
+
+@app.get("/api/limits")
+async def limits():
+    """Limits the frontend checks before sending anything."""
+    return {"max_upload_mb": settings.max_upload_mb}
 
 
 @app.get("/api/status/{job_id}", dependencies=JobAccess)
@@ -440,7 +505,7 @@ async def export_markdown(job_id: str):
 async def _process_pipeline(
     job_id: str,
     url: Optional[str],
-    file: Optional[UploadFile],
+    upload_path: Optional[Path],
     language: Language,
     job_dir: Path,
     note_style: str = "standard",
@@ -494,12 +559,8 @@ async def _process_pipeline(
                 update_job(job_id, ProcessingStage.DOWNLOADING, "(downloading audio)")
                 audio_path = await video_service.download_youtube_audio(url, job_dir)
 
-        elif file and transcript_data is None:
-            update_job(job_id, ProcessingStage.DOWNLOADING, "(saving upload)")
-            upload_path = job_dir / Path(file.filename or "upload.mp4").name
-            content = await file.read()
-            upload_path.write_bytes(content)
-            # Keep the source video around — slides OCR and highlight reels need it
+        elif upload_path and transcript_data is None:
+            # Saved by /api/process. Kept: slides OCR and highlight reels need it.
             video_source_path = upload_path
 
             update_job(job_id, ProcessingStage.EXTRACTING_AUDIO)
@@ -930,6 +991,112 @@ async def revoke_api_key(key_id: int, user: dict = Depends(current_user)):
         raise HTTPException(404, "Key not found")
     auth_service.log_action(user["user_id"], "revoke_api_key", str(key_id))
     return {"ok": True}
+
+
+# ─── Privacy: delete all my data ──────────────────────────────────
+
+def _memory_jobs(user: dict) -> list:
+    """The caller's jobs in the in-memory store (some not saved yet)."""
+    return [job_id for job_id, mem in list(jobs.items()) if security.may_access(user, mem.get("user_id"))]
+
+
+async def _erase_user_data(user: dict) -> dict:
+    """Delete everything the caller has stored, keeping the account itself.
+
+    Every video goes through _delete_job_everywhere (database rows, files,
+    chat and search indexes, running pipelines). Then what is not tied to a
+    video: study cards, the Notion connection and open live recordings.
+    """
+    from services import srs_service, live_service
+
+    uid = owner_of(user)
+    job_ids = sorted(set(db.get_user_job_ids(uid)) | set(_memory_jobs(user)))
+    cards = srs_service.count_user_cards(uid)  # before: deleting a video drops its cards
+    failed = 0
+    for job_id in job_ids:
+        try:
+            await _delete_job_everywhere(job_id)
+        except Exception as e:
+            failed += 1
+            logger.error(f"[{job_id}] could not erase: {e}")
+    srs_service.delete_user_cards(uid)  # any left over from videos already gone
+    db.delete_integrations(_owner_key(user))
+    for session_id, owner in list(_live_owners.items()):
+        if security.may_access(user, owner):
+            live_service.close_session(session_id)
+            _live_owners.pop(session_id, None)
+    return {"videos": len(job_ids) - failed, "study_cards": cards, "failed": failed}
+
+
+@app.get("/api/account/data")
+async def account_data(user: dict = Depends(current_user)):
+    """What the caller has stored: shown before "delete all my data"."""
+    from services import srs_service
+
+    uid = owner_of(user)
+    counts = db.user_data_counts(uid)
+    stored = set(db.get_user_job_ids(uid))
+    counts["processing"] = sum(1 for job_id in _memory_jobs(user) if job_id not in stored)
+    counts["study_cards"] = srs_service.count_user_cards(uid)
+    account = None
+    if not user.get("local"):
+        blocked = auth_service.sole_admin(user["user_id"])
+        account = {
+            "username": user["username"],
+            "api_keys": len(auth_service.list_api_keys(user["user_id"])),
+            "can_delete": not blocked,
+            "reason": ("You are the only admin, so the account stays while other accounts exist. "
+                       "Your data can still be deleted.") if blocked else None,
+        }
+    return {
+        "single_user": bool(user.get("local")),
+        "counts": counts,
+        "notion_connected": db.get_integration(_owner_key(user), "notion") is not None,
+        "account": account,
+    }
+
+
+@app.post("/api/account/erase")
+async def erase_account_data(body: AccountErase, request: Request, user: dict = Depends(current_user)):
+    """Delete all of the caller's data, and the account too if asked.
+
+    Confirmed with the account password (throttled like sign-in), or by
+    typing DELETE in single-user mode where there is no password.
+    """
+    local = bool(user.get("local"))
+    if local:
+        if body.delete_account:
+            raise HTTPException(400, "There is no account to delete while AUTH_DISABLED is set.")
+        if (body.confirm or "").strip() != "DELETE":
+            raise HTTPException(400, "Type DELETE to confirm.")
+    else:
+        ip, name = _client_ip(request), user["username"]
+        if security.login_throttle.blocked(ip, name):
+            raise HTTPException(429, "Too many wrong passwords. Try again in 15 minutes.")
+        if not auth_service.check_password(user["user_id"], body.password or ""):
+            security.login_throttle.fail(ip, name)
+            # 403, not 401: a 401 would make the page show the sign-in screen.
+            raise HTTPException(403, "That password is not right.")
+        security.login_throttle.reset(ip, name)
+        if body.delete_account and auth_service.sole_admin(user["user_id"]):
+            raise HTTPException(400, "You are the only admin, so the account can't be deleted while "
+                                     "other accounts exist. Delete only your data instead.")
+
+    deleted = await _erase_user_data(user)
+    if deleted["failed"]:
+        raise HTTPException(500, f"Could not delete {deleted['failed']} video(s); everything else is gone. "
+                                 "Try again." + (" Your account was kept." if body.delete_account else ""))
+
+    if body.delete_account:
+        auth_service.delete_user(user["user_id"])
+        auth_service.log_action(None, "delete_account", str(user["user_id"]))
+        response = JSONResponse({"deleted": deleted, "account_deleted": True})
+        security.clear_session_cookie(response)
+        return response
+    if not local:
+        auth_service.log_action(user["user_id"], "erase_data", details=f"{deleted['videos']} videos",
+                                ip=_client_ip(request))
+    return {"deleted": deleted, "account_deleted": False}
 
 
 @app.get("/api/auth/users", dependencies=[Depends(require_admin)])

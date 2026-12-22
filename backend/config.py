@@ -41,6 +41,14 @@ class Settings(BaseSettings):
         return os.getenv("GOOGLE_CLIENT_ID", "").strip() or None
 
     @property
+    def max_upload_mb(self) -> int:
+        """Largest video or audio file /api/process accepts (MAX_UPLOAD_MB, default 500)."""
+        try:
+            return max(1, int(os.getenv("MAX_UPLOAD_MB", "").strip() or 500))
+        except ValueError:
+            return 500
+
+    @property
     def cors_origins(self) -> list:
         """Extra browser origins allowed to call the API with cookies (comma
         separated). The bundled frontend is same-origin and needs none."""

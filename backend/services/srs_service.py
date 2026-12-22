@@ -531,3 +531,22 @@ def delete_job_cards(job_id: str) -> int:
     if deleted:
         logger.info(f"SRS: deleted {deleted} card(s) for job {job_id}")
     return deleted
+
+
+def count_user_cards(user_id: Optional[int]) -> int:
+    """How many cards one owner has (all cards when auth is disabled)."""
+    if not _ensure_schema():
+        return 0
+    owner, params = _owner(user_id)
+    with db.get_db() as conn:
+        return conn.execute(f"SELECT COUNT(*) FROM srs_cards c WHERE {owner}", params).fetchone()[0]
+
+
+def delete_user_cards(user_id: Optional[int]) -> int:
+    """Drop every card one owner has, including any whose video is gone."""
+    if not _ensure_schema():
+        return 0
+    owner, params = _owner(user_id, "srs_cards")
+    with db.get_db() as conn:
+        cur = conn.execute(f"DELETE FROM srs_cards WHERE {owner}", params)
+        return max(cur.rowcount or 0, 0)
