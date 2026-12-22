@@ -40,11 +40,11 @@ def make_user():
 @pytest.fixture
 def make_job():
     """Store a completed job owned by `user_id` and return its id."""
-    def _make(user_id, title="Test video"):
+    def _make(user_id, title="Test video", actions=None, url=""):
         job_id = uuid.uuid4().hex[:8]
         result = {"job_id": job_id, "title": title, "notes": "Some notes about recursion.",
-                  "timestamps": [], "actions": [], "language": "en"}
-        db.save_job(job_id=job_id, title=title, url="", language="en", duration="1:00",
+                  "timestamps": [], "actions": actions or [], "language": "en", "url": url}
+        db.save_job(job_id=job_id, title=title, url=url, language="en", duration="1:00",
                     word_count=4, result=result, analytics={}, content={},
                     transcript="Some notes about recursion.", user_id=user_id)
         return job_id

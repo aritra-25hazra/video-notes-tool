@@ -15,7 +15,7 @@ pinned: false
 
 - **📝 Organized Notes** — AI-generated hierarchical notes from any video
 - **⏱️ Key Timestamps** — Important moments with time codes and importance ratings
-- **✅ Action Items** — Tasks, decisions, and follow-ups extracted automatically
+- **✅ Tasks** — Action items, decisions and follow-ups extracted automatically, then tracked as tasks: status (to do / in progress / done), owner, due date, overdue flags, a "My tasks" list across every video on the History page, and export to any calendar (.ics), Google Calendar (one click per task) or CSV (Sheets, Excel, Todoist, Notion, Trello)
 - **🌐 20 Languages** — Notes, recap audio and chat in English, Hindi, Bengali, Tamil, Telugu, Marathi, Gujarati, Kannada, Malayalam, Punjabi, Urdu, Spanish, French, German, Japanese, Chinese, Arabic, Portuguese, Russian & Korean
 - **💬 Cited RAG Q&A** — Ask questions; every answer cites `[MM:SS]` moments that click-to-seek the embedded player
 - **🎤 Voice Ask** — Speak your question into the chat; Whisper transcribes it (speech-to-text)
@@ -119,3 +119,7 @@ CI runs the same tests on Python 3.9 and 3.11 (`.github/workflows/ci.yml`).
 | GET | `/api/podcast/{job_id}/audio` | Stream / download the recap MP3 |
 | POST | `/api/transcribe-audio` | Transcribe a short voice clip (chat voice input) |
 | GET | `/api/export/{job_id}` | Export as Markdown |
+| GET | `/api/tasks` | The caller's tasks across all videos (`include_done=true` adds finished ones) |
+| GET / POST | `/api/tasks/{job_id}` | A video's tasks (first call turns its action items into tasks) / add a task |
+| PATCH / DELETE | `/api/tasks/{job_id}/{task_id}` | Change status, owner, due date, text or priority (`null` clears owner/date) / delete |
+| GET | `/api/tasks/{job_id}/export?format=ics\|csv` | Calendar file of open dated tasks, or a CSV of all tasks |

@@ -1,6 +1,7 @@
 """Pydantic models for API requests and responses."""
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Literal, Optional
+import datetime
 from enum import Enum
 
 
@@ -157,3 +158,31 @@ class AnnotationCreate(BaseModel):
 class AnnotationUpdate(BaseModel):
     seconds: Optional[float] = Field(None, ge=0, le=86_400)
     text: Optional[str] = Field(None, min_length=1, max_length=MAX_ANNOTATION_CHARS)
+
+
+MAX_TASK_CHARS = 1_000
+MAX_ASSIGNEE_CHARS = 80
+TaskStatus = Literal["open", "in_progress", "done"]
+TaskPriority = Literal["high", "medium", "low"]
+TaskCategory = Literal["todo", "decision", "follow-up", "question", "idea"]
+
+
+class TaskCreate(BaseModel):
+    text: str = Field(..., min_length=1, max_length=MAX_TASK_CHARS)
+    priority: TaskPriority = "medium"
+    category: TaskCategory = "todo"
+    status: TaskStatus = "open"
+    assignee: Optional[str] = Field(None, max_length=MAX_ASSIGNEE_CHARS)
+    due_date: Optional[datetime.date] = None
+    seconds: Optional[float] = Field(None, ge=0, le=86_400)
+
+
+class TaskUpdate(BaseModel):
+    """Only the fields sent change. null clears assignee, due_date and seconds."""
+    text: Optional[str] = Field(None, min_length=1, max_length=MAX_TASK_CHARS)
+    priority: Optional[TaskPriority] = None
+    category: Optional[TaskCategory] = None
+    status: Optional[TaskStatus] = None
+    assignee: Optional[str] = Field(None, max_length=MAX_ASSIGNEE_CHARS)
+    due_date: Optional[datetime.date] = None
+    seconds: Optional[float] = Field(None, ge=0, le=86_400)

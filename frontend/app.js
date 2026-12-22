@@ -108,7 +108,7 @@ const TOUR_STEPS = [
   { icon: '🔗', title: 'Paste a YouTube URL', desc: 'Enter any YouTube video link in the URL field. You can also upload a local video file or even record live audio!' },
   { icon: '📝', title: 'Choose Note Style', desc: 'Select how you want your notes formatted — Standard, Meeting Recap, Academic, Executive Brief, or Key Insights.' },
   { icon: '⚡', title: 'Click Process Video', desc: 'Hit the Process button and watch the AI pipeline run — transcribing, generating notes, building the search index, and running analytics.' },
-  { icon: '📊', title: 'Explore the Results', desc: 'Switch between Notes, Timestamps, Actions, Quotes, Chapters, Analytics, and Concepts tabs to explore everything.' },
+  { icon: '📊', title: 'Explore the Results', desc: 'Switch between Notes, Timestamps, Tasks, Quotes, Chapters, Analytics, and Concepts tabs to explore everything.' },
   { icon: '🔗', title: 'Export & Share', desc: 'Export as PDF, Markdown, or Notion. Share a read-only link, email yourself the summary, or chat with the AI about any part of the video.' },
 ];
 let tourStep = 0;
@@ -394,6 +394,7 @@ function renderResults(data) {
   loadQuotes();
   if (typeof window.renderFeatureTabs === 'function') window.renderFeatureTabs(data);
   if (window.NotesEditor) window.NotesEditor.onResults(data);
+  if (window.TasksPanel) window.TasksPanel.onResults(data);
 }
 
 // ─── Render Functions ─────────────────────────────────────
@@ -416,7 +417,10 @@ function renderTimestamps(timestamps) {
 function renderActions(actions) {
   const c = $('#actions-list');
   if (!actions.length) { c.innerHTML = '<div class="empty-state"><p>No action items found</p></div>'; return; }
-  c.innerHTML = actions.map((a, i) => `<div class="action-item priority-${a.priority || 'medium'}"><div class="action-checkbox" data-idx="${i}" onclick="toggleAction(this)"></div><div class="action-details"><div class="action-task-text" id="action-text-${i}">${escapeHtml(a.task || '')}</div><div class="action-meta"><span class="action-tag">${a.category || 'todo'}</span><span class="timestamp-importance importance-${a.priority || 'medium'}">${a.priority || 'medium'}</span>${a.timestamp ? `<span class="timestamp-time" style="font-size:0.65rem">${a.timestamp}</span>` : ''}</div></div></div>`).join('');
+  // Read-only list (shared pages, and until tasks.js loads the real tasks).
+  // Every field is model output, so all of it is escaped or whitelisted.
+  const level = p => (['high', 'medium', 'low'].includes(p) ? p : 'medium');
+  c.innerHTML = actions.filter(a => a && typeof a === 'object').map((a, i) => `<div class="action-item priority-${level(a.priority)}"><div class="action-checkbox" data-idx="${i}" onclick="toggleAction(this)"></div><div class="action-details"><div class="action-task-text" id="action-text-${i}">${escapeHtml(String(a.task || ''))}</div><div class="action-meta"><span class="action-tag">${escapeHtml(String(a.category || 'todo'))}</span><span class="timestamp-importance importance-${level(a.priority)}">${level(a.priority)}</span>${a.timestamp ? `<span class="timestamp-time" style="font-size:0.65rem">${escapeHtml(String(a.timestamp))}</span>` : ''}</div></div></div>`).join('');
 }
 
 function toggleAction(el) { el.classList.toggle('checked'); const t = $(`#action-text-${el.dataset.idx}`); if (t) t.classList.toggle('completed'); }

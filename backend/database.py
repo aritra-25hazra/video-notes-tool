@@ -99,6 +99,32 @@ def init_db():
                 updated_at REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_annotations_job ON annotations(job_id, seconds);
+
+            -- Action items turned into tasks the user can assign and track
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                source_index INTEGER,
+                text TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'todo',
+                priority TEXT NOT NULL DEFAULT 'medium',
+                status TEXT NOT NULL DEFAULT 'open',
+                assignee TEXT,
+                due_date TEXT,
+                seconds REAL,
+                position INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                completed_at REAL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tasks_job ON tasks(job_id, position);
+
+            -- Jobs whose AI action items were already copied into tasks, so
+            -- deleting every task does not bring them back.
+            CREATE TABLE IF NOT EXISTS task_seeds (
+                job_id TEXT PRIMARY KEY,
+                seeded_at REAL NOT NULL
+            );
         """)
         _add_column_if_missing(conn, "jobs", "user_id", "INTEGER")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id)")
@@ -281,6 +307,8 @@ def delete_job(job_id: str):
         conn.execute("DELETE FROM jobs_fts WHERE job_id = ?", (job_id,))
         conn.execute("DELETE FROM share_links WHERE job_id = ?", (job_id,))
         conn.execute("DELETE FROM annotations WHERE job_id = ?", (job_id,))
+        conn.execute("DELETE FROM tasks WHERE job_id = ?", (job_id,))
+        conn.execute("DELETE FROM task_seeds WHERE job_id = ?", (job_id,))
 
 
 def search_jobs(query: str, limit: int = 20, user_id: Optional[int] = None) -> list[dict]:
@@ -451,4 +479,132 @@ def update_annotation(job_id: str, ann_id: int, seconds: Optional[float], text: 
 def delete_annotation(job_id: str, ann_id: int) -> bool:
     with get_db() as conn:
         cur = conn.execute("DELETE FROM annotations WHERE id = ? AND job_id = ?", (ann_id, job_id))
+    return cur.rowcount > 0
+
+
+# ─── Tasks (action items the user tracks) ─────────────────────────
+
+TASK_COLUMNS = ("id", "job_id", "source_index", "text", "category", "priority", "status",
+                "assignee", "due_date", "seconds", "position", "created_at", "updated_at",
+                "completed_at")
+# Columns update_task may change; it builds SQL from these names only.
+TASK_EDITABLE = ("text", "category", "priority", "status", "assignee", "due_date", "seconds")
+_TASK_SELECT = "SELECT " + ", ".join(TASK_COLUMNS) + " FROM tasks"
+
+
+def tasks_seeded(job_id: str) -> bool:
+    with get_db() as conn:
+        row = conn.execute("SELECT 1 FROM task_seeds WHERE job_id = ?", (job_id,)).fetchone()
+    return row is not None
+
+
+def seed_tasks(job_id: str, items: list) -> bool:
+    """Copy a job's AI action items into tasks, once per job.
+
+    ``items`` are dicts with source_index, text, category, priority, seconds.
+    The seed marker and the rows go in one transaction, so two requests racing
+    here seed once. Returns True when this call did the seeding.
+    """
+    now = time.time()
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO task_seeds (job_id, seeded_at) VALUES (?, ?)", (job_id, now)
+        )
+        if cur.rowcount == 0:
+            return False
+        start = conn.execute(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM tasks WHERE job_id = ?", (job_id,)
+        ).fetchone()[0]
+        conn.executemany(
+            "INSERT INTO tasks (job_id, source_index, text, category, priority, status, "
+            "seconds, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)",
+            [(job_id, it.get("source_index"), it["text"], it["category"], it["priority"],
+              it.get("seconds"), start + n, now, now) for n, it in enumerate(items)],
+        )
+    return True
+
+
+def get_unseeded_job_results(user_id: Optional[int]) -> list:
+    """(job_id, result_json) of the owner's finished jobs that have no tasks yet."""
+    owner, params = _owner_sql(user_id)
+    with get_db() as conn:
+        rows = conn.execute(
+            f"SELECT id, result_json FROM jobs WHERE {owner} AND result_json IS NOT NULL "
+            "AND id NOT IN (SELECT job_id FROM task_seeds)", params
+        ).fetchall()
+    return [(r["id"], r["result_json"]) for r in rows]
+
+
+def list_tasks(job_id: str) -> list[dict]:
+    with get_db() as conn:
+        rows = conn.execute(
+            _TASK_SELECT + " WHERE job_id = ? ORDER BY position, id", (job_id,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_user_tasks(user_id: Optional[int], include_done: bool = False, limit: int = 500) -> list[dict]:
+    """Tasks across all of one owner's videos: undone first, soonest due first."""
+    owner, params = _owner_sql(user_id)
+    done = "" if include_done else "AND t.status != 'done'"
+    cols = ", ".join(f"t.{c}" for c in TASK_COLUMNS)
+    with get_db() as conn:
+        rows = conn.execute(
+            f"SELECT {cols}, jobs.title AS job_title FROM tasks t "
+            f"JOIN jobs ON jobs.id = t.job_id WHERE {owner} {done} "
+            "ORDER BY t.status = 'done', t.due_date IS NULL, t.due_date, "
+            "jobs.created_at DESC, t.position, t.id LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def count_tasks(job_id: str) -> int:
+    with get_db() as conn:
+        return conn.execute("SELECT COUNT(*) FROM tasks WHERE job_id = ?", (job_id,)).fetchone()[0]
+
+
+def create_task(job_id: str, fields: dict) -> dict:
+    now = time.time()
+    with get_db() as conn:
+        position = conn.execute(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM tasks WHERE job_id = ?", (job_id,)
+        ).fetchone()[0]
+        status = fields.get("status", "open")
+        cur = conn.execute(
+            "INSERT INTO tasks (job_id, text, category, priority, status, assignee, due_date, "
+            "seconds, position, created_at, updated_at, completed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (job_id, fields["text"], fields.get("category", "todo"), fields.get("priority", "medium"),
+             status, fields.get("assignee"), fields.get("due_date"), fields.get("seconds"),
+             position, now, now, now if status == "done" else None),
+        )
+        row = conn.execute(_TASK_SELECT + " WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+def update_task(job_id: str, task_id: int, changes: dict) -> Optional[dict]:
+    """Change some fields of one task of this job. None if it is not this job's."""
+    unknown = set(changes) - set(TASK_EDITABLE)
+    if unknown:
+        raise ValueError(f"Not editable: {sorted(unknown)}")
+    with get_db() as conn:
+        row = conn.execute(
+            _TASK_SELECT + " WHERE id = ? AND job_id = ?", (task_id, job_id)
+        ).fetchone()
+        if not row:
+            return None
+        now = time.time()
+        sets = {**changes, "updated_at": now}
+        if "status" in changes and changes["status"] != row["status"]:
+            sets["completed_at"] = now if changes["status"] == "done" else None
+        assignments = ", ".join(f"{col} = ?" for col in sets)
+        conn.execute(f"UPDATE tasks SET {assignments} WHERE id = ?", (*sets.values(), task_id))
+        row = conn.execute(_TASK_SELECT + " WHERE id = ?", (task_id,)).fetchone()
+    return dict(row)
+
+
+def delete_task(job_id: str, task_id: int) -> bool:
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM tasks WHERE id = ? AND job_id = ?", (task_id, job_id))
     return cur.rowcount > 0

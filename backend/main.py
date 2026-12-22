@@ -36,8 +36,8 @@ from typing import Optional
 import time
 
 from fastapi import (
-    Depends, FastAPI, UploadFile, File, Form, HTTPException, Request,
-    WebSocket, WebSocketDisconnect,
+    Depends, FastAPI, UploadFile, File, Form, HTTPException, Query, Request,
+    Response, WebSocket, WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -49,10 +49,10 @@ import languages
 from models import (
     Language, ProcessingStage, ProcessRequest,
     ProcessingStatus, ChatMessage, ChatResponse,
-    NotesUpdate, AnnotationCreate, AnnotationUpdate,
+    NotesUpdate, AnnotationCreate, AnnotationUpdate, TaskCreate, TaskUpdate,
 )
 from services import video_service, transcription, llm_processor, rag_service
-from services import analytics_service, content_service
+from services import analytics_service, content_service, task_service
 import database as db
 import security
 from security import current_user, require_admin, owner_of
@@ -235,7 +235,7 @@ async def _retention_engine_loop(days: int):
 async def _delete_job_everywhere(job_id: str) -> None:
     """Remove every trace of a job, not just its database row.
 
-    A job leaves data in: the jobs/tags/search/share/annotation tables, the
+    A job leaves data in: the jobs/tags/search/share/annotation/task tables, the
     SRS deck, its own Chroma collection (chat), the shared cross-video
     library, the job directory on disk (uploaded video, audio, transcript,
     slides, highlight reel, audio recap) and, while processing, memory plus
@@ -429,7 +429,7 @@ async def export_markdown(job_id: str):
     if not result:
         raise HTTPException(400, "No results available")
 
-    md = _build_markdown_export(result, db.list_annotations(job_id))
+    md = _build_markdown_export(result, db.list_annotations(job_id), _tasks_if_seeded(job_id))
     return JSONResponse({"markdown": md, "filename": f"{result['title']}_notes.md"})
 
 
@@ -618,8 +618,13 @@ async def _process_pipeline(
         update_job(job_id, ProcessingStage.FAILED, str(e))
 
 
-def _build_markdown_export(result: dict, annotations: Optional[list] = None) -> str:
-    """Build a Markdown export of the results (plus the user's pinned notes)."""
+def _build_markdown_export(result: dict, annotations: Optional[list] = None,
+                           tasks: Optional[list] = None) -> str:
+    """Build a Markdown export of the results (plus the user's pinned notes).
+
+    ``tasks`` (the user's tracked tasks) replaces the AI's raw action items
+    once the user has opened them; None means they never have.
+    """
     md = f"# {result['title']}\n\n"
 
     if result.get("duration"):
@@ -639,12 +644,18 @@ def _build_markdown_export(result: dict, annotations: Optional[list] = None) -> 
         icon = "🔴" if importance == "high" else "🟡" if importance == "medium" else "🟢"
         md += f"| {ts.get('time', '')} | {ts.get('summary', '')} | {icon} {importance} |\n"
 
-    md += "\n---\n\n## ✅ Action Items\n\n"
-    for action in result.get("actions", []):
-        priority = action.get("priority", "medium")
-        icon = "🔴" if priority == "high" else "🟡" if priority == "medium" else "🟢"
-        category = action.get("category", "todo")
-        md += f"- {icon} **[{category.upper()}]** {action.get('task', '')} *(Priority: {priority})*\n"
+    if tasks is not None:
+        md += "\n---\n\n## ✅ Tasks\n\n"
+        md += task_service.markdown_checklist(tasks) or "No tasks.\n"
+    else:
+        md += "\n---\n\n## ✅ Action Items\n\n"
+        for action in result.get("actions", []):
+            if not isinstance(action, dict):
+                continue  # model output: skip malformed items
+            priority = action.get("priority", "medium")
+            icon = "🔴" if priority == "high" else "🟡" if priority == "medium" else "🟢"
+            category = action.get("category", "todo")
+            md += f"- {icon} **[{category.upper()}]** {action.get('task', '')} *(Priority: {priority})*\n"
 
     if annotations:
         md += "\n---\n\n## 📌 My Notes\n\n"
@@ -994,7 +1005,7 @@ async def get_followup_email(job_id: str):
             raise HTTPException(404, "Job not found")
         result = job.get("result_json", {})
 
-    email = export_service.generate_follow_up_email(result)
+    email = export_service.generate_follow_up_email(result, _tasks_if_seeded(job_id))
     return {"email_draft": email}
 
 
@@ -1899,6 +1910,113 @@ async def remove_annotation(job_id: str, ann_id: int):
     if not db.delete_annotation(job_id, ann_id):
         raise HTTPException(404, "Note not found")
     return {"ok": True}
+
+
+# ─── Tasks: action items the user assigns and tracks ──────────────
+# A job's AI action items are copied into the tasks table the first time
+# its tasks are asked for; from then on the user's edits are the truth.
+
+_TASK_CLEARABLE = ("assignee", "due_date", "seconds")
+
+
+def _seed_from_result(job_id: str, result: dict) -> None:
+    db.seed_tasks(job_id, task_service.tasks_from_actions((result or {}).get("actions")))
+
+
+def _ensure_tasks(job_id: str) -> None:
+    if not db.tasks_seeded(job_id):
+        _seed_from_result(job_id, _load_result_any(job_id))
+
+
+def _tasks_if_seeded(job_id: str) -> Optional[list]:
+    """The user's tasks, or None if they never opened them (exports then use the AI list)."""
+    return db.list_tasks(job_id) if db.tasks_seeded(job_id) else None
+
+
+def _task_fields(body, names) -> dict:
+    """Column values for the named fields of a TaskCreate/TaskUpdate body."""
+    out = {}
+    for name in names:
+        value = getattr(body, name)
+        if isinstance(value, str):
+            value = value.strip() or None
+        if value is None and name not in _TASK_CLEARABLE:
+            raise HTTPException(422, "Task text is empty" if name == "text" else f"{name} cannot be empty")
+        if name == "due_date" and value is not None:
+            value = value.isoformat()
+        elif name == "seconds" and value is not None:
+            value = round(value, 2)
+        out[name] = value
+    return out
+
+
+@app.get("/api/tasks")
+async def list_my_tasks(include_done: bool = False, limit: int = 300,
+                        user: dict = Depends(current_user)):
+    """Tasks across all of the caller's videos, soonest due first."""
+    owner = owner_of(user)
+    for job_id, raw in db.get_unseeded_job_results(owner):
+        try:
+            result = json.loads(raw)
+        except (TypeError, ValueError):
+            result = {}  # unreadable result: mark it seeded, do not retry forever
+        _seed_from_result(job_id, result if isinstance(result, dict) else {})
+    return {"tasks": db.list_user_tasks(owner, include_done, max(1, min(limit, 1000)))}
+
+
+@app.get("/api/tasks/{job_id}", dependencies=JobAccess)
+async def list_job_tasks(job_id: str):
+    _ensure_tasks(job_id)
+    return {"tasks": db.list_tasks(job_id)}
+
+
+@app.post("/api/tasks/{job_id}", dependencies=JobAccess)
+async def add_task(job_id: str, body: TaskCreate):
+    _ensure_tasks(job_id)
+    if db.count_tasks(job_id) >= task_service.MAX_TASKS_PER_JOB:
+        raise HTTPException(400, f"A video can have at most {task_service.MAX_TASKS_PER_JOB} tasks")
+    return db.create_task(job_id, _task_fields(body, TaskCreate.model_fields))
+
+
+@app.patch("/api/tasks/{job_id}/{task_id}", dependencies=JobAccess)
+async def edit_task(job_id: str, task_id: int, body: TaskUpdate):
+    changes = _task_fields(body, body.model_fields_set)
+    if not changes:
+        raise HTTPException(422, "Nothing to change")
+    updated = db.update_task(job_id, task_id, changes)
+    if not updated:
+        raise HTTPException(404, "Task not found")
+    return updated
+
+
+@app.delete("/api/tasks/{job_id}/{task_id}", dependencies=JobAccess)
+async def remove_task(job_id: str, task_id: int):
+    if not db.delete_task(job_id, task_id):
+        raise HTTPException(404, "Task not found")
+    return {"ok": True}
+
+
+@app.get("/api/tasks/{job_id}/export", dependencies=JobAccess)
+async def export_tasks(job_id: str, fmt: str = Query("ics", alias="format")):
+    """Download tasks as a calendar (.ics, open tasks with a due date) or a CSV."""
+    _ensure_tasks(job_id)
+    result = _load_result_any(job_id)
+    title = result.get("title") or "Video"
+    url = result.get("url") or (db.get_job(job_id) or {}).get("url") or ""
+    tasks = db.list_tasks(job_id)
+    slug = task_service.file_slug(title)
+    if fmt == "ics":
+        if not task_service.calendar_tasks(tasks):
+            raise HTTPException(400, "No open task has a due date yet")
+        content = task_service.build_ics(tasks, title, url)
+        media, filename = "text/calendar; charset=utf-8", f"{slug}-tasks.ics"
+    elif fmt == "csv":
+        content = task_service.build_csv(tasks, title, url)
+        media, filename = "text/csv; charset=utf-8", f"{slug}-tasks.csv"
+    else:
+        raise HTTPException(422, "format must be ics or csv")
+    return Response(content=content, media_type=media,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 # ─── Serve Frontend ───────────────────────────────────────────────

@@ -233,24 +233,43 @@ def generate_notion_stub() -> dict:
     }
 
 
-def generate_follow_up_email(result: dict) -> str:
-    """Generate a follow-up email draft from action items."""
-    actions = result.get("actions", [])
+def _email_line(item: dict) -> str:
+    details = []
+    if item.get("assignee"):
+        details.append(f"Owner: {item['assignee']}")
+    if item.get("due_date"):
+        details.append(f"Due: {item['due_date']}")
+    details.append(f"Priority: {item.get('priority', 'medium')}")
+    return f"  • {item['task']} ({', '.join(details)})"
+
+
+def generate_follow_up_email(result: dict, tasks: list = None) -> str:
+    """Generate a follow-up email draft from action items.
+
+    ``tasks`` are the user's tracked tasks; when given they replace the AI's
+    action items, so owners, due dates and finished work show up.
+    """
     title = result.get("title", "Meeting")
+    if tasks is None:
+        actions = [a for a in result.get("actions", []) if isinstance(a, dict) and a.get("task")]
+    else:
+        actions = [{"task": t["text"], "priority": t.get("priority"), "category": t.get("category"),
+                    "assignee": t.get("assignee"), "due_date": t.get("due_date"),
+                    "done": t.get("status") == "done"} for t in tasks]
 
     if not actions:
         return f"Subject: Follow-up: {title}\n\nHi team,\n\nNo specific action items were identified. Please review the attached notes.\n\nBest regards"
 
-    todo_items = "\n".join(
-        f"  • {a['task']} (Priority: {a.get('priority', 'medium')})"
-        for a in actions if a.get("category") in ("todo", "follow-up")
-    )
+    is_task = [a for a in actions if a.get("category") in ("todo", "follow-up")]
+    todo_items = "\n".join(_email_line(a) for a in is_task if not a.get("done"))
+    done_items = "\n".join(f"  • {a['task']}" for a in is_task if a.get("done"))
 
     decisions = "\n".join(
         f"  • {a['task']}"
         for a in actions if a.get("category") == "decision"
     )
 
+    done_section = f"\n\n✅ Already Done:\n{done_items}" if done_items else ""
     email = f"""Subject: Follow-up: {title}
 
 Hi team,
@@ -258,7 +277,7 @@ Hi team,
 Here's a summary of action items from our recent session:
 
 📋 Tasks & Follow-ups:
-{todo_items or "  No specific tasks identified."}
+{todo_items or "  No open tasks."}{done_section}
 
 📌 Decisions Made:
 {decisions or "  No specific decisions recorded."}
