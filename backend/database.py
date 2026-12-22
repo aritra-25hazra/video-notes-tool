@@ -153,6 +153,17 @@ def init_db():
                 answered_at REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_exam_answers_job ON exam_answers(job_id, answered_at);
+
+            -- Connected services (Notion). secret is encrypted (services/secret_box.py);
+            -- owner_key is the user id, or 0 in single-user mode.
+            CREATE TABLE IF NOT EXISTS integrations (
+                owner_key INTEGER NOT NULL,
+                provider TEXT NOT NULL,
+                secret TEXT NOT NULL,
+                meta_json TEXT NOT NULL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (owner_key, provider)
+            );
         """)
         _add_column_if_missing(conn, "jobs", "user_id", "INTEGER")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id)")
@@ -749,3 +760,32 @@ def user_exam_answer_rows(user_id: Optional[int]) -> list:
             "ORDER BY a.answered_at DESC, a.rowid DESC", params
         ).fetchall()
     return [(r["job_id"], r["title"], r["topic"], bool(r["correct"])) for r in rows]
+
+
+# ─── Integrations ─────────────────────────────────────────────────
+
+def save_integration(owner_key: int, provider: str, sealed_secret: str, meta: dict) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO integrations (owner_key, provider, secret, meta_json, updated_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(owner_key, provider) DO UPDATE SET secret = excluded.secret, "
+            "meta_json = excluded.meta_json, updated_at = excluded.updated_at",
+            (owner_key, provider, sealed_secret, json.dumps(meta), time.time()),
+        )
+
+
+def get_integration(owner_key: int, provider: str) -> Optional[dict]:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT secret, meta_json, updated_at FROM integrations WHERE owner_key = ? AND provider = ?",
+            (owner_key, provider),
+        ).fetchone()
+    if not row:
+        return None
+    return {"secret": row["secret"], "meta": json.loads(row["meta_json"]), "updated_at": row["updated_at"]}
+
+
+def delete_integration(owner_key: int, provider: str) -> bool:
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM integrations WHERE owner_key = ? AND provider = ?", (owner_key, provider))
+    return cur.rowcount > 0

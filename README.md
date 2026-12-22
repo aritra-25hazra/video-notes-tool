@@ -22,7 +22,7 @@ pinned: false
 - **🎤 Voice Ask** — Speak your question into the chat; Whisper transcribes it (speech-to-text)
 - **🎧 Audio Recap** — Neural text-to-speech recap of the notes (Indian English / Hindi voices), playable & downloadable as MP3
 - **▶️ Embedded Player** — Timestamps, chapters and chat citations all seek the video in place
-- **📋 Export** — Download as Markdown or copy to clipboard
+- **📋 Export** — Markdown, PDF or clipboard, a new page in your own Notion workspace, or a Google Doc in your Drive. Notion and Google Docs get the notes, key moments, tasks and your pinned notes
 
 ### 🆕 Beyond the transcript
 
@@ -90,6 +90,11 @@ Login is on by default and every user sees only their own videos, decks and sear
 - The **browser extension** needs an API key: in the app open the account menu → *Extension & API keys*, create one, and paste it into the extension's settings.
 - For a single-user local demo, set `AUTH_DISABLED=1` in `.env` to turn login off.
 
+### Notion & Google Docs
+
+- **Notion** needs no server setup. Each user clicks **Notion** in the toolbar, pastes an internal integration secret and the link of a page or database they shared with that integration; the modal lists the steps. The server checks both with Notion, keeps the secret encrypted with a key derived from `JWT_SECRET`, and never sends it back to the browser.
+- **Google Docs** appears only when `GOOGLE_CLIENT_ID` is set (steps in `.env.example`). The browser signs in with Google for the `drive.file` scope, which only reaches files this app creates, and uploads the document itself, so Google tokens never reach the server.
+
 ### Tests
 
 ```bash
@@ -129,3 +134,7 @@ CI runs the same tests on Python 3.9 and 3.11 (`.github/workflows/ci.yml`).
 | GET | `/api/exam/{job_id}/attempts/{attempt_id}` | Resume an unfinished exam, or review a finished one |
 | POST | `/api/exam/{job_id}/attempts/{attempt_id}/submit` | Grade once: `{"answers": {question_id: option_index}}` |
 | GET | `/api/exam-topics` | Weak topics across all of the caller's videos |
+| GET | `/api/integrations` | Notion connection status (never the secret) and whether Google Docs is configured |
+| PUT / DELETE | `/api/integrations/notion` | Connect (`token`, `parent` page or database link; omit `token` to keep the saved one) / disconnect |
+| POST | `/api/notion/export/{job_id}` | Create a Notion page from the results; returns its `url` |
+| GET | `/api/export/{job_id}/doc` | The results as one HTML document (`title`, `html`) for the Google Docs upload |

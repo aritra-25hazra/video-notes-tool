@@ -201,3 +201,9 @@ class ExamStart(BaseModel):
 class ExamSubmit(BaseModel):
     # question id -> index of the chosen option (null or missing: skipped)
     answers: Dict[str, Optional[StrictInt]] = Field(default_factory=dict, max_length=EXAM_MAX_QUESTIONS)
+
+
+class NotionConnect(BaseModel):
+    # Omit the token to keep the saved one and only change where exports go.
+    token: Optional[str] = Field(None, max_length=300)
+    parent: str = Field(..., min_length=1, max_length=2000)

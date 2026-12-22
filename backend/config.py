@@ -35,6 +35,12 @@ class Settings(BaseSettings):
         return days if days > 0 else None
 
     @property
+    def google_client_id(self) -> Optional[str]:
+        """GOOGLE_CLIENT_ID turns on "Save to Google Docs" (an OAuth web client
+        id from Google Cloud). Not a secret: the browser needs it."""
+        return os.getenv("GOOGLE_CLIENT_ID", "").strip() or None
+
+    @property
     def cors_origins(self) -> list:
         """Extra browser origins allowed to call the API with cookies (comma
         separated). The bundled frontend is same-origin and needs none."""

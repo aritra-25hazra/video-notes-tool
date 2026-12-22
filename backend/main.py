@@ -50,10 +50,11 @@ from models import (
     Language, ProcessingStage, ProcessRequest,
     ProcessingStatus, ChatMessage, ChatResponse,
     NotesUpdate, AnnotationCreate, AnnotationUpdate, TaskCreate, TaskUpdate,
-    ExamStart, ExamSubmit,
+    ExamStart, ExamSubmit, NotionConnect,
 )
 from services import video_service, transcription, llm_processor, rag_service
 from services import analytics_service, content_service, task_service, exam_service
+from services import doc_export, notion_service, secret_box
 import database as db
 import security
 from security import current_user, require_admin, owner_of
@@ -1010,16 +1011,99 @@ async def get_followup_email(job_id: str):
     return {"email_draft": email}
 
 
-@app.get("/api/integrations/gdrive")
-async def gdrive_status():
-    from services.export_service import generate_google_drive_stub
-    return generate_google_drive_stub()
+# ─── Integrations: Notion (server side) and Google Docs (browser side) ───
+# Notion: the user's integration token is stored encrypted and never sent
+# back; exports run on the server because Notion blocks browser calls.
+# Google Docs: the browser signs in with Google and uploads the document
+# itself, so the server keeps no Google tokens; it only builds the HTML.
+
+def _owner_key(user: dict) -> int:
+    return owner_of(user) or 0  # 0: single-user mode
 
 
-@app.get("/api/integrations/notion")
-async def notion_status():
-    from services.export_service import generate_notion_stub
-    return generate_notion_stub()
+def _notion_status(user: dict) -> dict:
+    row = db.get_integration(_owner_key(user), "notion")
+    if not row:
+        return {"connected": False}
+    meta = row["meta"]
+    return {
+        "connected": True,
+        "usable": secret_box.unseal(row["secret"]) is not None,
+        "workspace": meta.get("workspace"),
+        "bot": meta.get("bot"),
+        "parent": {k: meta["parent"].get(k) for k in ("type", "title", "url")},
+        "updated_at": row["updated_at"],
+    }
+
+
+def _notion_http_error(e: "notion_service.NotionError") -> HTTPException:
+    return HTTPException(502 if e.status >= 500 else 400, e.message)
+
+
+@app.get("/api/integrations")
+async def integrations_status(user: dict = Depends(current_user)):
+    client_id = settings.google_client_id
+    return {
+        "notion": _notion_status(user),
+        "google": {"configured": bool(client_id), "client_id": client_id},
+    }
+
+
+@app.put("/api/integrations/notion")
+async def connect_notion(body: NotionConnect, user: dict = Depends(current_user)):
+    """Check the token and the target page with Notion, then save them."""
+    token = (body.token or "").strip()
+    if not token:
+        saved = db.get_integration(_owner_key(user), "notion")
+        token = secret_box.unseal(saved["secret"]) if saved else None
+        if not token:
+            raise HTTPException(400, "Paste your Notion integration secret.")
+    try:
+        me = await notion_service.whoami(token)
+        parent = await notion_service.resolve_parent(token, body.parent)
+    except notion_service.NotionError as e:
+        raise _notion_http_error(e)
+    db.save_integration(_owner_key(user), "notion", secret_box.seal(token), {**me, "parent": parent})
+    return _notion_status(user)
+
+
+@app.delete("/api/integrations/notion")
+async def disconnect_notion(user: dict = Depends(current_user)):
+    db.delete_integration(_owner_key(user), "notion")
+    return {"connected": False}
+
+
+def _export_document(job_id: str) -> tuple:
+    """(title, blocks) for Notion and Google Docs: notes, moments, tasks, pinned notes."""
+    result = _load_result_any(job_id)
+    if not result.get("url"):
+        result = {**result, "url": (db.get_job(job_id) or {}).get("url") or ""}
+    blocks = doc_export.build_document(result, _tasks_if_seeded(job_id), db.list_annotations(job_id))
+    return result.get("title") or "Video notes", blocks
+
+
+@app.post("/api/notion/export/{job_id}", dependencies=JobAccess)
+async def export_to_notion(job_id: str, user: dict = Depends(current_user)):
+    row = db.get_integration(_owner_key(user), "notion")
+    if not row:
+        raise HTTPException(400, "Connect Notion first.")
+    token = secret_box.unseal(row["secret"])
+    if not token:
+        raise HTTPException(400, "Connect Notion again: the server's secret key has changed.")
+    title, blocks = _export_document(job_id)
+    try:
+        url = await notion_service.create_page(token, row["meta"]["parent"], title,
+                                               doc_export.to_notion_blocks(blocks))
+    except notion_service.NotionError as e:
+        raise _notion_http_error(e)
+    return {"url": url}
+
+
+@app.get("/api/export/{job_id}/doc", dependencies=JobAccess)
+async def export_document_html(job_id: str):
+    """The results as one HTML document, for the browser to upload to Google Docs."""
+    title, blocks = _export_document(job_id)
+    return {"title": title, "html": doc_export.to_html(title, blocks)}
 
 
 # ─── AI Meeting Coach ─────────────────────────────────────────────

@@ -16,3 +16,4 @@ imageio
 imageio-ffmpeg
 youtube-transcript-api
 edge-tts
+cryptography

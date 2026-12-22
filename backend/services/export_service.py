@@ -1,7 +1,7 @@
 """Export and integration service.
 
-Provides export to various formats and integration stubs for
-Google Drive, Notion, Slack, and email.
+Provides PDF HTML, Slack and email exports. Notion and Google Docs live in
+doc_export.py and notion_service.py.
 """
 import json
 import logging
@@ -203,34 +203,6 @@ async def send_slack_webhook(webhook_url: str, result: dict) -> bool:
     except Exception as e:
         logger.error(f"Slack webhook failed: {e}")
         return False
-
-
-def generate_google_drive_stub() -> dict:
-    """Stub for Google Drive integration — returns setup instructions."""
-    return {
-        "status": "not_configured",
-        "message": "Google Drive integration requires OAuth2 setup.",
-        "setup_steps": [
-            "1. Create a Google Cloud project",
-            "2. Enable Google Drive API",
-            "3. Create OAuth2 credentials",
-            "4. Set CLIENT_ID and CLIENT_SECRET in .env",
-        ]
-    }
-
-
-def generate_notion_stub() -> dict:
-    """Stub for Notion integration — returns setup instructions."""
-    return {
-        "status": "not_configured",
-        "message": "Notion integration requires API key.",
-        "setup_steps": [
-            "1. Go to notion.so/my-integrations",
-            "2. Create a new integration",
-            "3. Copy the Internal Integration Token",
-            "4. Set NOTION_API_KEY in .env",
-        ]
-    }
 
 
 def _email_line(item: dict) -> str:

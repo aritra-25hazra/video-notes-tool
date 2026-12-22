@@ -109,7 +109,7 @@ const TOUR_STEPS = [
   { icon: '📝', title: 'Choose Note Style', desc: 'Select how you want your notes formatted — Standard, Meeting Recap, Academic, Executive Brief, or Key Insights.' },
   { icon: '⚡', title: 'Click Process Video', desc: 'Hit the Process button and watch the AI pipeline run — transcribing, generating notes, building the search index, and running analytics.' },
   { icon: '📊', title: 'Explore the Results', desc: 'Switch between Notes, Timestamps, Tasks, Quotes, Chapters, Analytics, and Concepts tabs to explore everything.' },
-  { icon: '🔗', title: 'Export & Share', desc: 'Export as PDF, Markdown, or Notion. Share a read-only link, email yourself the summary, or chat with the AI about any part of the video.' },
+  { icon: '🔗', title: 'Export & Share', desc: 'Export as PDF, Markdown, Notion or Google Docs. Share a read-only link, email yourself the summary, or chat with the AI about any part of the video.' },
 ];
 let tourStep = 0;
 
@@ -517,7 +517,6 @@ function setupToolbar() {
   $('#btn-pdf')?.addEventListener('click', exportPDF);
   $('#btn-share')?.addEventListener('click', openShareModal);
   $('#btn-email')?.addEventListener('click', () => openModal('email-modal'));
-  $('#btn-notion')?.addEventListener('click', openNotionModal);
   $('#btn-recap')?.addEventListener('click', generateAudioRecap);
   $('#btn-srt')?.addEventListener('click', downloadSRT);
   $('#btn-quiz')?.addEventListener('click', loadQuiz);
@@ -624,51 +623,6 @@ async function sendEmail() {
   }
 }
 window.sendEmail = sendEmail;
-
-// ─── Notion Export ────────────────────────────────────────
-function openNotionModal() {
-  if (!state.jobId) { toast('Process a video first', 'error'); return; }
-  // Restore saved credentials
-  const saved = JSON.parse(localStorage.getItem('vn_notion') || '{}');
-  if (saved.key) $('#notion-api-key').value = saved.key;
-  if (saved.db) $('#notion-db-id').value = saved.db;
-  openModal('notion-modal');
-}
-
-async function exportToNotion() {
-  const key = $('#notion-api-key').value.trim();
-  const dbId = $('#notion-db-id').value.trim();
-  if (!key || !dbId) { toast('Enter both Notion API key and Database ID', 'error'); return; }
-  localStorage.setItem('vn_notion', JSON.stringify({ key, db: dbId }));
-  if (!state.results) { toast('No results to export', 'error'); return; }
-  try {
-    const title = state.results.title || 'VideoNotes Export';
-    const notes = state.results.notes || '';
-    const body = {
-      parent: { database_id: dbId },
-      properties: { Name: { title: [{ text: { content: title } }] } },
-      children: [
-        { object: 'block', type: 'heading_1', heading_1: { rich_text: [{ text: { content: '📝 Notes' } }] } },
-        { object: 'block', type: 'paragraph', paragraph: { rich_text: [{ text: { content: notes.substring(0, 2000) } }] } },
-      ]
-    };
-    const res = await fetch('https://api.notion.com/v1/pages', {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json', 'Notion-Version': '2022-06-28' },
-      body: JSON.stringify(body)
-    });
-    if (res.ok) {
-      toast('Exported to Notion! ✨', 'success');
-      closeModal('notion-modal');
-    } else {
-      const err = await res.json();
-      toast('Notion error: ' + (err.message || 'Check your API key'), 'error');
-    }
-  } catch (err) {
-    toast('Notion export failed: ' + err.message, 'error');
-  }
-}
-window.exportToNotion = exportToNotion;
 
 // ─── Audio Recap (neural TTS) ─────────────────────────────
 async function generateAudioRecap() {
@@ -989,7 +943,7 @@ function setupKeyboardShortcuts() {
       if (e.key === 's') { e.preventDefault(); openShareModal(); }
     }
     if (e.key === 'Escape') {
-      ['share-modal', 'email-modal', 'notion-modal'].forEach(closeModal);
+      ['share-modal', 'email-modal'].forEach(closeModal); // integrations.js closes its own
     }
   });
 }

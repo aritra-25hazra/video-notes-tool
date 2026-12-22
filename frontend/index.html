@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/static/notes-editor.css?v=1">
     <link rel="stylesheet" href="/static/tasks.css?v=1">
     <link rel="stylesheet" href="/static/exam.css?v=1">
+    <link rel="stylesheet" href="/static/integrations.css?v=1">
     <link rel="manifest" href="/static/manifest.json">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
@@ -116,22 +117,25 @@
         </div>
     </div>
 
-    <!-- ─── Notion Modal ──────────────────────────────── -->
-    <div id="notion-modal" class="modal-overlay hidden">
-        <div class="modal-card glass-card">
+    <!-- ─── Notion Modal (body drawn by integrations.js) ── -->
+    <div id="notion-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="notion-modal-title">
+        <div class="modal-card glass-card int-card">
             <div class="modal-header">
-                <h3>📝 Export to Notion</h3>
-                <button class="modal-close" onclick="closeModal('notion-modal')">✕</button>
+                <h3 id="notion-modal-title">📝 Export to Notion</h3>
+                <button class="modal-close" onclick="closeModal('notion-modal')" aria-label="Close">✕</button>
             </div>
-            <p style="color:var(--text-secondary);margin-bottom:var(--space-md)">Enter your Notion credentials. These are saved locally in your browser only — never sent to our server.</p>
-            <label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:4px">Notion API Key</label>
-            <input type="password" class="url-input" id="notion-api-key" placeholder="secret_..." style="margin-bottom:var(--space-md);width:100%">
-            <label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:4px">Database/Page ID</label>
-            <input type="text" class="url-input" id="notion-db-id" placeholder="32-character page ID" style="margin-bottom:var(--space-lg);width:100%">
-            <button class="process-btn" onclick="exportToNotion()" style="width:100%;justify-content:center">📤 Push to Notion</button>
-            <p style="font-size:0.75rem;color:var(--text-muted);margin-top:var(--space-sm);text-align:center">
-                <a href="https://notion.so/my-integrations" target="_blank" style="color:var(--blob-3)">Get your API key →</a>
-            </p>
+            <div id="notion-body"></div>
+        </div>
+    </div>
+
+    <!-- ─── Google Docs Modal (body drawn by integrations.js) ── -->
+    <div id="gdocs-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="gdocs-modal-title">
+        <div class="modal-card glass-card int-card">
+            <div class="modal-header">
+                <h3 id="gdocs-modal-title">📄 Save to Google Docs</h3>
+                <button class="modal-close" onclick="closeModal('gdocs-modal')" aria-label="Close">✕</button>
+            </div>
+            <div id="gdocs-body"></div>
         </div>
     </div>
 
@@ -273,6 +277,7 @@
                 <button class="toolbar-btn" id="btn-share" title="Share results"><svg class="icon-svg"><use href="#i-share"/></svg><span class="btn-label">Share</span></button>
                 <button class="toolbar-btn" id="btn-email" title="Email notes"><svg class="icon-svg"><use href="#i-mail"/></svg><span class="btn-label">Email</span></button>
                 <button class="toolbar-btn" id="btn-notion" title="Export to Notion"><svg class="icon-svg"><use href="#i-book"/></svg><span class="btn-label">Notion</span></button>
+                <button class="toolbar-btn hidden" id="btn-gdocs" title="Save as a Google Doc in your Drive">📄 <span class="btn-label">Google Docs</span></button>
                 <button class="toolbar-btn" id="btn-recap" title="Generate a spoken audio recap"><svg class="icon-svg"><use href="#i-headphones"/></svg><span class="btn-label">Audio Recap</span></button>
                 <button class="toolbar-btn" id="btn-srt" title="Download subtitles"><svg class="icon-svg"><use href="#i-captions"/></svg><span class="btn-label">Subtitles</span></button>
                 <button class="toolbar-btn" id="btn-quiz" title="Generate quiz"><svg class="icon-svg"><use href="#i-quiz"/></svg><span class="btn-label">Quiz</span></button>
@@ -417,11 +422,12 @@
     </div>
 
     <script src="/static/auth.js?v=1"></script>
-    <script src="/static/app.js?v=11"></script>
+    <script src="/static/app.js?v=12"></script>
     <script src="/static/features.js?v=2"></script>
     <script src="/static/notes-editor.js?v=1"></script>
     <script src="/static/tasks.js?v=1"></script>
     <script src="/static/exam.js?v=1"></script>
+    <script src="/static/integrations.js?v=1"></script>
     <script>
         if ('serviceWorker' in navigator) {
             navigator.serviceWorker.register('/static/sw.js').catch(() => {});

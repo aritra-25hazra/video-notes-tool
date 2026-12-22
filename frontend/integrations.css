@@ -1,0 +1,63 @@
+/* VideoNotes AI — Notion and Google Docs export modals. Uses index.css tokens. */
+
+.int-card { max-width: 520px; }
+.int-body { display: flex; flex-direction: column; gap: var(--space-md); }
+.int-body p { margin: 0; }
+.int-muted { color: var(--text-secondary); font-size: 0.9rem; line-height: 1.55; }
+.int-small { color: var(--text-muted); font-size: 0.8rem; line-height: 1.5; }
+.int-body a { color: var(--blob-3); }
+
+.int-field { display: flex; flex-direction: column; gap: 6px; }
+.int-field label { font-size: 0.85rem; color: var(--text-muted); }
+.int-field input {
+  width: 100%; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--bg-glass); color: var(--text-primary); font: inherit; font-size: 0.95rem;
+}
+.int-field input:focus { outline: none; border-color: var(--border-active); }
+
+.int-steps { margin: 0; padding: 12px 16px 12px 34px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.int-steps li { color: var(--text-secondary); font-size: 0.88rem; line-height: 1.55; }
+.int-steps li + li { margin-top: 6px; }
+.int-steps strong { color: var(--text-primary); font-weight: 600; }
+
+.int-status {
+  display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; align-items: baseline;
+  padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius-md);
+}
+.int-status dt { color: var(--text-muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; }
+.int-status dd { margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
+.int-status dd .int-small { margin-left: 6px; }
+
+.int-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: center; }
+.int-actions .process-btn { justify-content: center; }
+.int-actions .grow { flex: 1 0 auto; }
+.int-actions button { white-space: nowrap; }
+.int-body .toolbar-btn { border: 1px solid var(--border); }
+.int-body button[disabled] { opacity: 0.5; cursor: not-allowed; }
+
+.int-alert {
+  padding: 10px 14px; border-radius: var(--radius-md); font-size: 0.88rem; line-height: 1.5;
+  border: 1px solid rgba(248,113,113,0.45); background: rgba(248,113,113,0.1); color: var(--text-primary);
+}
+.int-alert.warn { border-color: rgba(251,191,36,0.5); background: rgba(251,191,36,0.1); }
+
+.int-done {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); flex-wrap: wrap;
+  padding: 12px 16px; border-radius: var(--radius-md);
+  border: 1px solid rgba(52,211,153,0.45); background: rgba(52,211,153,0.1);
+}
+.int-done span { color: var(--text-primary); font-weight: 500; }
+.int-done a { font-weight: 600; text-decoration: none; }
+.int-done a:hover { text-decoration: underline; }
+
+.int-working { display: flex; align-items: center; gap: 12px; color: var(--text-secondary); }
+.int-spinner {
+  width: 18px; height: 18px; flex: none; border-radius: 50%;
+  border: 2px solid var(--border); border-top-color: var(--text-primary); animation: spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .int-spinner { animation-duration: 2.4s; } }
+
+@media (max-width: 480px) {
+  .int-status { grid-template-columns: 1fr; gap: 2px; }
+  .int-status dd + dt { margin-top: 8px; }
+}
