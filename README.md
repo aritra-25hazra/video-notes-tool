@@ -59,7 +59,7 @@ pinned: false
 
 ### Prerequisites
 
-- Python 3.10+
+- Python 3.11
 - ffmpeg (`brew install ffmpeg`)
 - A [Google Gemini API key](https://aistudio.google.com/apikey) (free tier)
 
@@ -73,8 +73,10 @@ cd video-notes-tool
 cp .env.example .env
 # Edit .env and add your GEMINI_API_KEY
 
-# 3. Install dependencies
+# 3. Install dependencies in a Python 3.11 virtual environment
 cd backend
+python3.11 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
 
 # 4. Start the server
@@ -111,7 +113,7 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-CI runs the same tests on Python 3.9 and 3.11 (`.github/workflows/ci.yml`).
+CI runs the same tests on Python 3.11 (`.github/workflows/ci.yml`).
 
 ### Usage
 
