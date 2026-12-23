@@ -201,8 +201,9 @@ def _runs_html(runs: list) -> str:
 _LIST_TAGS = {"bullet": "ul", "number": "ol", "todo": "ul"}
 
 
-def to_html(title: str, blocks: list, footer: Optional[str] = None) -> str:
-    parts = [f"<h1>{html.escape(title)}</h1>"]
+def blocks_html(blocks: list) -> str:
+    """The blocks as escaped HTML; headings start at h2."""
+    parts = []
     open_lists = []  # stack of (tag, level)
 
     def close_to(level):
@@ -236,10 +237,15 @@ def to_html(title: str, blocks: list, footer: Optional[str] = None) -> str:
         elif kind == "divider":
             parts.append("<hr>")
     close_to(0)
+    return "".join(parts)
+
+
+def to_html(title: str, blocks: list, footer: Optional[str] = None) -> str:
+    body = f"<h1>{html.escape(title)}</h1>{blocks_html(blocks)}"
     if footer:
-        parts.append(f'<hr><p style="color:#64748b;font-size:12px">{html.escape(footer)}</p>')
+        body += f'<hr><p style="color:#64748b;font-size:12px">{html.escape(footer)}</p>'
     return ('<!DOCTYPE html><html><head><meta charset="utf-8">'
-            f"<title>{html.escape(title)}</title></head><body>{''.join(parts)}</body></html>")
+            f"<title>{html.escape(title)}</title></head><body>{body}</body></html>")
 
 
 # ─── Plain text (the text part of an email) ──────────────────────

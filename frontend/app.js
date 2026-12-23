@@ -571,6 +571,19 @@ function setupToolbar() {
 }
 
 // ─── PDF Export (Fixed) ───────────────────────────────────
+// The export HTML is escaped on the server. It goes into this page's own
+// document, so scripts, event handlers and script URLs are stripped here too.
+function inertHtml(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html'); // inert: runs and loads nothing
+  doc.querySelectorAll('script, iframe, frame, object, embed, link, meta, base, form, svg, math').forEach(n => n.remove());
+  doc.querySelectorAll('*').forEach(n => {
+    for (const attr of [...n.attributes]) {
+      if (/^on/i.test(attr.name) || /^\s*(javascript|vbscript|data):/i.test(attr.value)) n.removeAttribute(attr.name);
+    }
+  });
+  return [...doc.head.querySelectorAll('style')].map(s => s.outerHTML).join('') + doc.body.innerHTML;
+}
+
 async function exportPDF() {
   if (!state.jobId) return;
   const btn = $('#btn-pdf');
@@ -580,7 +593,7 @@ async function exportPDF() {
     if (!res.ok) throw new Error('Export endpoint failed');
     const data = await res.json();
     const el = document.createElement('div');
-    el.innerHTML = data.html;
+    el.innerHTML = inertHtml(data.html);
     el.style.cssText = 'position:absolute;left:-9999px;top:-9999px;width:800px';
     document.body.appendChild(el);
 
