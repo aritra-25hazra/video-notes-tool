@@ -112,9 +112,9 @@
                 <h3>✉️ Email Notes</h3>
                 <button class="modal-close" onclick="closeModal('email-modal')">✕</button>
             </div>
-            <p style="color:var(--text-secondary);margin-bottom:var(--space-lg)">Send the full notes summary to your email.</p>
-            <input type="email" class="url-input" id="email-input" placeholder="you@example.com" style="margin-bottom:var(--space-md);width:100%">
-            <button class="process-btn" onclick="sendEmail()" style="width:100%;justify-content:center">✉️ Send Notes</button>
+            <p style="color:var(--text-secondary);margin-bottom:var(--space-lg)">Send these notes, with their moments, tasks and pinned notes, to one email address. The email names you as the sender. You can send 5 an hour.</p>
+            <input type="email" class="url-input" id="email-input" placeholder="you@example.com" autocomplete="email" maxlength="254" aria-label="Email address" style="margin-bottom:var(--space-md);width:100%">
+            <button class="process-btn" id="email-send" onclick="sendEmail()" style="width:100%;justify-content:center">✉️ Send Notes</button>
         </div>
     </div>
 

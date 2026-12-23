@@ -201,7 +201,7 @@ def _runs_html(runs: list) -> str:
 _LIST_TAGS = {"bullet": "ul", "number": "ol", "todo": "ul"}
 
 
-def to_html(title: str, blocks: list) -> str:
+def to_html(title: str, blocks: list, footer: Optional[str] = None) -> str:
     parts = [f"<h1>{html.escape(title)}</h1>"]
     open_lists = []  # stack of (tag, level)
 
@@ -236,8 +236,55 @@ def to_html(title: str, blocks: list) -> str:
         elif kind == "divider":
             parts.append("<hr>")
     close_to(0)
+    if footer:
+        parts.append(f'<hr><p style="color:#64748b;font-size:12px">{html.escape(footer)}</p>')
     return ('<!DOCTYPE html><html><head><meta charset="utf-8">'
             f"<title>{html.escape(title)}</title></head><body>{''.join(parts)}</body></html>")
+
+
+# ─── Plain text (the text part of an email) ──────────────────────
+
+def _runs_text(runs: list) -> str:
+    return "".join(f"{r['text']} ({r['link']})" if r["link"] and r["link"] != r["text"] else r["text"]
+                   for r in runs)
+
+
+def to_text(title: str, blocks: list, footer: Optional[str] = None) -> str:
+    lines = [title, "=" * min(len(title), 60)]
+    numbers = {}  # list level -> last number, for numbered items
+    in_list = False
+
+    for b in blocks:
+        kind = b["type"]
+        if kind in _LIST_TAGS:
+            level = b.get("level", 0)
+            if not in_list:
+                lines.append("")
+            in_list = True
+            if kind == "number":
+                numbers = {k: v for k, v in numbers.items() if k <= level}
+                numbers[level] = numbers.get(level, 0) + 1
+                mark = f"{numbers[level]}."
+            else:
+                mark = ("[x]" if b.get("checked") else "[ ]") if kind == "todo" else "-"
+            lines.append(f"{'  ' * level}{mark} {_runs_text(b['runs'])}")
+            continue
+        numbers, in_list = {}, False
+        lines.append("")
+        if kind == "heading":
+            text = _runs_text(b["runs"])
+            lines += [text, "-" * min(len(text), 60)]
+        elif kind == "paragraph":
+            lines.append(_runs_text(b["runs"]))
+        elif kind == "quote":
+            lines.append("> " + _runs_text(b["runs"]))
+        elif kind == "code":
+            lines += ["    " + line for line in b["text"].splitlines()]
+        elif kind == "divider":
+            lines.append("---")
+    if footer:
+        lines += ["", "--", footer]
+    return "\n".join(lines).strip() + "\n"
 
 
 # ─── Notion blocks ────────────────────────────────────────────────

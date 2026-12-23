@@ -165,6 +165,9 @@ h1, h2, h3, h4, .outfit { font-family: 'Outfit', sans-serif; font-weight: 700; l
 .modal-close:hover { background: var(--bg-glass-hover); color: var(--text-primary); }
 .share-link-row { display: flex; gap: var(--space-sm); align-items: center; }
 .share-link-row .url-input { flex: 1; }
+/* Outside .url-input-group a .url-input has no box of its own: give it one in modals. */
+.modal-card .url-input { padding: 12px 18px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-full); box-shadow: inset 0 2px 4px rgba(0,0,0,0.2); transition: border-color 0.3s var(--ease); }
+.modal-card .url-input:focus { border-color: var(--border-active); }
 
 /* ─── Onboarding Tour ──────────────────────────────────────── */
 .tour-overlay { position: fixed; inset: 0; z-index: 600; display: flex; align-items: center; justify-content: center; padding: var(--space-lg); }

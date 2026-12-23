@@ -54,7 +54,7 @@ from models import (
 )
 from services import video_service, transcription, llm_processor, rag_service
 from services import analytics_service, content_service, task_service, exam_service
-from services import doc_export, notion_service, secret_box
+from services import doc_export, notion_service, secret_box, mailer
 import database as db
 import security
 import body_limit
@@ -234,6 +234,7 @@ async def startup_event():
             auth_service.claim_orphans_for_admin()
         except Exception as e:
             logger.error(f"Could not assign ownerless jobs to the admin: {e}")
+    asyncio.get_event_loop().run_in_executor(None, _sweep_orphan_job_dirs)
     if settings.retention_days:
         logger.warning(f"RETENTION_DAYS={settings.retention_days}: jobs older than that are deleted daily")
         asyncio.create_task(_retention_engine_loop(settings.retention_days))
@@ -263,8 +264,6 @@ async def _delete_job_everywhere(job_id: str) -> None:
     slides, highlight reel, audio recap) and, while processing, memory plus
     a running pipeline task.
     """
-    from services import srs_service, global_search_service
-
     if not _SAFE_JOB_ID.match(job_id or ""):
         raise ValueError(f"Refusing to delete unsafe job id {job_id!r}")
 
@@ -275,6 +274,17 @@ async def _delete_job_everywhere(job_id: str) -> None:
     if task is not None and not task.done():
         task.cancel()  # a deleted job must not finish and save itself again
 
+    await _purge_job_data(job_id)
+    logger.info(f"[{job_id}] Job deleted everywhere")
+
+
+async def _purge_job_data(job_id: str) -> None:
+    """Everything of a job outside the in-memory store: database rows, study
+    cards, chat and search indexes, and its directory on disk."""
+    from services import srs_service, global_search_service
+
+    if not _SAFE_JOB_ID.match(job_id or ""):
+        raise ValueError(f"Refusing to purge unsafe job id {job_id!r}")
     db.delete_job(job_id)
     srs_service.delete_job_cards(job_id)
     for cleanup in (rag_service.cleanup_job, global_search_service.remove_from_global):
@@ -287,7 +297,58 @@ async def _delete_job_everywhere(job_id: str) -> None:
     if job_dir.exists() and job_dir.resolve().parent == settings.jobs_dir.resolve():
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(None, lambda: shutil.rmtree(job_dir, ignore_errors=True))
-    logger.info(f"[{job_id}] Job deleted everywhere")
+
+
+async def _discard_failed_job(job_id: str) -> None:
+    """A failed job is never saved, so nothing can reach its upload, audio or
+    partial indexes again: remove them. The in-memory entry stays, so the
+    page can still show the error."""
+    try:
+        if db.get_job_owner(job_id)[0]:
+            return  # it was saved after all; deleting is the user's call
+        await _purge_job_data(job_id)
+        logger.info(f"[{job_id}] Removed the files of the failed job")
+    except Exception as e:
+        logger.warning(f"[{job_id}] Could not clean up after the failed job: {e}")
+
+
+ORPHAN_MIN_AGE_S = 3600  # leave anything touched in the last hour alone
+
+
+def _sweep_orphan_job_dirs(min_age_s: float = ORPHAN_MIN_AGE_S) -> tuple:
+    """Remove job directories that no saved job owns: left by jobs that
+    failed before failures were cleaned up, or that were still processing
+    when the server stopped. Returns (directories removed, bytes freed).
+
+    Runs at startup, when nothing is processing; the age check also keeps
+    it away from a job another server process has just started.
+    """
+    root = settings.jobs_dir
+    if not root.is_dir():
+        return 0, 0
+    saved = set(db.get_user_job_ids(None))  # every owner
+    now = time.time()
+    removed, freed = 0, 0
+    for d in root.iterdir():
+        if not d.is_dir() or d.is_symlink() or not _SAFE_JOB_ID.match(d.name):
+            continue
+        if d.name in saved or d.name in jobs:
+            continue
+        try:
+            stats = [d.stat()] + [f.stat() for f in d.rglob("*") if f.is_file() and not f.is_symlink()]
+        except OSError as e:  # changed while we looked: leave it for next time
+            logger.warning(f"Skipped leftover job folder {d.name}: {e}")
+            continue
+        if now - max(s.st_mtime for s in stats) < min_age_s:
+            continue
+        size = sum(s.st_size for s in stats[1:])
+        shutil.rmtree(d, ignore_errors=True)
+        if not d.exists():
+            removed, freed = removed + 1, freed + size
+    if removed:
+        logger.info(f"Removed {removed} leftover job folder(s) ({freed / 1e6:.1f} MB) "
+                    "from failed or interrupted processing")
+    return removed, freed
 
 @app.get("/api/health")
 async def health():
@@ -679,6 +740,7 @@ async def _process_pipeline(
         logger.error(f"[{job_id}] Pipeline failed: {e}", exc_info=True)
         jobs[job_id]["error"] = str(e)
         update_job(job_id, ProcessingStage.FAILED, str(e))
+        await _discard_failed_job(job_id)
 
 
 def _build_markdown_export(result: dict, annotations: Optional[list] = None,
@@ -1124,27 +1186,43 @@ async def export_pdf(job_id: str):
 
 
 @app.post("/api/export/email/{job_id}", dependencies=JobAccess)
-async def send_email(job_id: str, to_email: str = Form(...)):
-    """Send notes via email (requires SMTP config in .env)."""
-    from services import export_service
+async def send_email(job_id: str, request: Request, to_email: str = Form(...),
+                     user: dict = Depends(current_user)):
+    """Email the notes to one address, through the server's SMTP account.
 
-    if job_id in jobs and jobs[job_id].get("result"):
-        result = jobs[job_id]["result"]
-    else:
-        job = db.get_job(job_id)
-        if not job:
-            raise HTTPException(404, "Job not found")
-        result = job.get("result_json", {})
+    Rate limited per sender and for the whole server, and the message says
+    who sent it, so the server's mail account can't be used to spam people.
+    """
+    to = (to_email or "").strip()
+    if not mailer.valid_address(to):
+        raise HTTPException(400, "Enter one valid email address.")
+    cfg = mailer.smtp_settings()
+    if not cfg:
+        raise HTTPException(503, "Email is not set up on this server. Ask the admin to set SMTP_HOST, "
+                                 "SMTP_USER and SMTP_PASS.")
+    title, blocks = _export_document(job_id)
+    refused = mailer.limits.take(str(user.get("user_id") or "local"), mailer.daily_limit())
+    if refused:
+        raise HTTPException(429, refused)
 
-    import os
-    sent = await export_service.send_email_summary(
-        to_email, result,
-        smtp_host=os.getenv("SMTP_HOST"),
-        smtp_port=int(os.getenv("SMTP_PORT", "587")),
-        smtp_user=os.getenv("SMTP_USER"),
-        smtp_pass=os.getenv("SMTP_PASS"),
-    )
-    return {"sent": sent}
+    who = None if user.get("local") else user.get("username")
+    footer = ((f"{who} sent you these notes" if who else "These notes were sent to you")
+              + " from VideoNotes AI. If you weren't expecting them, you can ignore this email.")
+    msg = mailer.build_message(cfg, to, f"Notes: {title}",
+                               doc_export.to_text(title, blocks, footer=footer),
+                               doc_export.to_html(title, blocks, footer=footer))
+    outcome = "failed"
+    try:
+        await asyncio.get_event_loop().run_in_executor(None, mailer.send, cfg, msg)
+        outcome = "sent"
+    except mailer.MailError as e:
+        raise HTTPException(502, str(e))
+    finally:
+        # The domain only: the audit log is not a store of other people's addresses.
+        auth_service.log_action(owner_of(user), "email_export", job_id,
+                                details=f"{outcome}, to @{to.rsplit('@', 1)[1].lower()}",
+                                ip=_client_ip(request))
+    return {"sent": True}
 
 
 @app.post("/api/export/slack/{job_id}", dependencies=JobAccess)
@@ -2014,20 +2092,24 @@ async def finalize_live(session_id: str, language: str = Form("en"),
     job_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        data = await live_service.finalize_session(session_id, job_dir)
-    except Exception as e:
-        logger.error(f"[live:{session_id}] finalize failed: {e}", exc_info=True)
-        raise HTTPException(500, f"Could not finalize the recording: {e}")
+        try:
+            data = await live_service.finalize_session(session_id, job_dir)
+        except Exception as e:
+            logger.error(f"[live:{session_id}] finalize failed: {e}", exc_info=True)
+            raise HTTPException(500, f"Could not finalize the recording: {e}")
 
-    text = (data or {}).get("text", "")
-    if not text.strip():
-        raise HTTPException(400, "Nothing was recorded in this session")
+        text = (data or {}).get("text", "")
+        if not text.strip():
+            raise HTTPException(400, "Nothing was recorded in this session")
 
-    transcript_path = job_dir / "transcript.json"
-    if transcript_path.exists():
-        pretranscript = json.loads(transcript_path.read_text())
-    else:
-        pretranscript = {"text": text, "segments": data.get("segments", [])}
+        transcript_path = job_dir / "transcript.json"
+        if transcript_path.exists():
+            pretranscript = json.loads(transcript_path.read_text())
+        else:
+            pretranscript = {"text": text, "segments": data.get("segments", [])}
+    except BaseException:
+        shutil.rmtree(job_dir, ignore_errors=True)  # no job will ever own it
+        raise
 
     lang = Language.coerce(language)
     jobs[job_id] = {

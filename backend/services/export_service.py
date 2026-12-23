@@ -1,13 +1,10 @@
 """Export and integration service.
 
-Provides PDF HTML, Slack and email exports. Notion and Google Docs live in
-doc_export.py and notion_service.py.
+Provides PDF HTML and Slack exports. Notion, Google Docs and email build on
+doc_export.py (see notion_service.py and mailer.py).
 """
 import json
 import logging
-import smtplib
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 
 logger = logging.getLogger(__name__)
 
@@ -141,38 +138,6 @@ def export_to_pdf_html(result: dict) -> str:
 </body></html>"""
     return html
 
-
-
-async def send_email_summary(to_email: str, result: dict,
-                              smtp_host: str = None, smtp_port: int = 587,
-                              smtp_user: str = None, smtp_pass: str = None) -> bool:
-    """Send processed notes as a formatted email.
-
-    Returns True on success, False on failure.
-    """
-    if not smtp_host or not smtp_user:
-        logger.warning("Email not configured (no SMTP settings)")
-        return False
-
-    try:
-        msg = MIMEMultipart("alternative")
-        msg["Subject"] = f"📄 VideoNotes: {result.get('title', 'Video Notes')}"
-        msg["From"] = smtp_user
-        msg["To"] = to_email
-
-        html_content = export_to_pdf_html(result)
-        msg.attach(MIMEText(html_content, "html"))
-
-        with smtplib.SMTP(smtp_host, smtp_port) as server:
-            server.starttls()
-            server.login(smtp_user, smtp_pass)
-            server.send_message(msg)
-
-        logger.info(f"Email sent to {to_email}")
-        return True
-    except Exception as e:
-        logger.error(f"Email send failed: {e}")
-        return False
 
 
 async def send_slack_webhook(webhook_url: str, result: dict) -> bool:

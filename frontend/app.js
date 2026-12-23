@@ -558,6 +558,7 @@ function setupToolbar() {
   $('#btn-pdf')?.addEventListener('click', exportPDF);
   $('#btn-share')?.addEventListener('click', openShareModal);
   $('#btn-email')?.addEventListener('click', () => openModal('email-modal'));
+  $('#email-input')?.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); sendEmail(); } });
   $('#btn-recap')?.addEventListener('click', generateAudioRecap);
   $('#btn-srt')?.addEventListener('click', downloadSRT);
   $('#btn-quiz')?.addEventListener('click', loadQuiz);
@@ -646,21 +647,32 @@ window.copyShareLink = copyShareLink;
 // ─── Email ────────────────────────────────────────────────
 async function sendEmail() {
   if (!state.jobId) return;
-  const email = $('#email-input').value.trim();
-  if (!email) { toast('Enter a valid email address', 'error'); return; }
+  const input = $('#email-input');
+  const btn = $('#email-send');
+  const email = input.value.trim();
+  if (!email || !input.checkValidity()) {
+    toast('Enter one valid email address', 'error');
+    input.focus();
+    return;
+  }
+  if (btn?.disabled) return; // already sending
+  const label = btn?.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
   try {
     const fd = new FormData();
     fd.append('to_email', email);
     const res = await fetch(`/api/export/email/${state.jobId}`, { method: 'POST', body: fd });
-    const data = await res.json();
-    if (data.sent) {
-      toast('Notes sent to ' + email, 'success');
-      closeModal('email-modal');
-    } else {
-      toast('Email not configured on server (SMTP settings missing)', 'info');
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* a proxy's HTML error page */ }
+    if (!res.ok || !data.sent) {
+      throw new Error(typeof data.detail === 'string' ? data.detail : `Email failed (${res.status})`);
     }
+    toast('Notes sent to ' + email, 'success');
+    closeModal('email-modal');
   } catch (err) {
-    toast('Email failed: ' + err.message, 'error');
+    toast(err.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
   }
 }
 window.sendEmail = sendEmail;
