@@ -287,6 +287,80 @@ def to_text(title: str, blocks: list, footer: Optional[str] = None) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+# ─── Slack mrkdwn (incoming webhooks) ────────────────────────────
+SLACK_SECTION_LIMIT = 3000  # characters per section block
+SLACK_MAX_SECTIONS = 40     # a message takes 50 blocks; leave room for the rest
+
+
+def _slack_escape(text: str) -> str:
+    # The three characters Slack treats as markup; escaping "<" also stops
+    # <!channel> pings and <url|text> links smuggled in through the notes.
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _runs_slack(runs: list) -> str:
+    out = []
+    for r in runs:
+        s = _slack_escape(r["text"])
+        if r["code"]:
+            s = f"`{s}`"
+        if r["italic"]:
+            s = f"_{s}_"
+        if r["bold"]:
+            s = f"*{s}*"
+        if r["link"]:
+            s = f"<{r['link'].replace('|', '%7C')}|{s.replace('|', '¦')}>"
+        out.append(s)
+    return "".join(out)
+
+
+def to_slack_sections(blocks: list) -> list:
+    """The blocks as Slack mrkdwn, cut at line ends into section-sized texts."""
+    lines, numbers = [], {}
+    for b in blocks:
+        kind, level = b["type"], b.get("level", 0)
+        if kind not in _LIST_TAGS:
+            numbers = {}
+        if kind == "number":
+            numbers = {k: v for k, v in numbers.items() if k <= level}
+            numbers[level] = numbers.get(level, 0) + 1
+            lines.append(f"{'    ' * level}{numbers[level]}. {_runs_slack(b['runs'])}")
+        elif kind in ("bullet", "todo"):
+            mark = ("☑" if b.get("checked") else "☐") if kind == "todo" else "•"
+            lines.append(f"{'    ' * level}{mark} {_runs_slack(b['runs'])}")
+        elif kind == "heading":
+            lines += ["", f"*{_slack_escape(_runs_text(b['runs']))}*"]
+        elif kind == "paragraph":
+            lines.append(_runs_slack(b["runs"]))
+        elif kind == "quote":
+            lines.append("> " + _runs_slack(b["runs"]))
+        elif kind == "code":
+            lines.append("```" + _slack_escape(b["text"]) + "```")
+        elif kind == "divider":
+            lines.append("───")
+
+    sections, current = [], ""
+    for line in lines:
+        while len(line) > SLACK_SECTION_LIMIT:  # one huge line: cut it
+            if current:
+                sections.append(current)
+                current = ""
+            sections.append(line[:SLACK_SECTION_LIMIT])
+            line = line[SLACK_SECTION_LIMIT:]
+        joined = f"{current}\n{line}" if current else line
+        if len(joined) > SLACK_SECTION_LIMIT:
+            sections.append(current)
+            current = line
+        else:
+            current = joined
+    if current.strip():
+        sections.append(current)
+    sections = [s.strip("\n") for s in sections if s.strip()]
+    if len(sections) > SLACK_MAX_SECTIONS:
+        sections = sections[:SLACK_MAX_SECTIONS - 1] + ["_…the rest did not fit in one Slack message._"]
+    return sections
+
+
 # ─── Notion blocks ────────────────────────────────────────────────
 NOTION_TEXT_LIMIT = 2000      # characters per text object
 NOTION_RICH_TEXT_LIMIT = 100  # text objects per block

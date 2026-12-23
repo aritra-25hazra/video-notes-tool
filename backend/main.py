@@ -54,7 +54,7 @@ from models import (
 )
 from services import video_service, transcription, llm_processor, rag_service
 from services import analytics_service, content_service, task_service, exam_service
-from services import doc_export, notion_service, secret_box, mailer
+from services import doc_export, notion_service, secret_box, mailer, slack_service
 import database as db
 import security
 import body_limit
@@ -1227,16 +1227,16 @@ async def send_email(job_id: str, request: Request, to_email: str = Form(...),
 
 @app.post("/api/export/slack/{job_id}", dependencies=JobAccess)
 async def send_slack(job_id: str, webhook_url: str = Form(...)):
-    """Send summary to Slack."""
-    from services import export_service
-
-    if job_id in jobs and jobs[job_id].get("result"):
-        result = jobs[job_id]["result"]
-    else:
-        raise HTTPException(404, "Job not found")
-
-    sent = await export_service.send_slack_webhook(webhook_url, result)
-    return {"sent": sent}
+    """Post the results to a Slack channel through an incoming webhook."""
+    url = (webhook_url or "").strip()
+    if not slack_service.valid_webhook(url):
+        raise HTTPException(400, "Use a Slack incoming webhook link (https://hooks.slack.com/...).")
+    title, blocks = _export_document(job_id)
+    try:
+        await slack_service.post(url, slack_service.build_message(title, blocks))
+    except slack_service.SlackError as e:
+        raise HTTPException(502, str(e))
+    return {"sent": True}
 
 
 @app.get("/api/export/followup/{job_id}", dependencies=JobAccess)

@@ -1,7 +1,8 @@
 """Export and integration service.
 
-Provides PDF HTML and Slack exports. Notion, Google Docs and email build on
-doc_export.py (see notion_service.py and mailer.py).
+Provides the PDF HTML and the follow-up email draft. Notion, Google Docs,
+email and Slack build on doc_export.py (see notion_service.py, mailer.py and
+slack_service.py).
 """
 import json
 import logging
@@ -138,36 +139,6 @@ def export_to_pdf_html(result: dict) -> str:
 </body></html>"""
     return html
 
-
-
-async def send_slack_webhook(webhook_url: str, result: dict) -> bool:
-    """Send summary to Slack via incoming webhook.
-
-    Returns True on success, False on failure.
-    """
-    import requests
-
-    try:
-        title = result.get("title", "Video Notes")
-        duration = result.get("duration", "N/A")
-        action_count = len(result.get("actions", []))
-        notes_preview = (result.get("notes", "")[:500] + "...") if result.get("notes") else "No notes."
-
-        payload = {
-            "blocks": [
-                {"type": "header", "text": {"type": "plain_text", "text": f"🎬 {title}"}},
-                {"type": "section", "text": {"type": "mrkdwn", "text": f"*Duration:* {duration} | *Actions:* {action_count}"}},
-                {"type": "divider"},
-                {"type": "section", "text": {"type": "mrkdwn", "text": f"*Notes Preview:*\n{notes_preview}"}},
-            ]
-        }
-
-        resp = requests.post(webhook_url, json=payload, timeout=10)
-        logger.info(f"Slack webhook sent: {resp.status_code}")
-        return resp.status_code == 200
-    except Exception as e:
-        logger.error(f"Slack webhook failed: {e}")
-        return False
 
 
 def _email_line(item: dict) -> str:

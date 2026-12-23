@@ -143,6 +143,7 @@ CI runs the same tests on Python 3.9 and 3.11 (`.github/workflows/ci.yml`).
 | POST | `/api/notion/export/{job_id}` | Create a Notion page from the results; returns its `url` |
 | GET | `/api/export/{job_id}/doc` | The results as one HTML document (`title`, `html`) for the Google Docs upload |
 | POST | `/api/export/email/{job_id}` | Email the results to `to_email` (form field); 400 bad address, 429 over the limit, 502 send failed, 503 SMTP not set up |
+| POST | `/api/export/slack/{job_id}` | Post the results to Slack: `webhook_url` (form field) must be a `https://hooks.slack.com/...` incoming webhook; 400 other URLs, 502 Slack refused |
 | GET | `/api/limits` | Upload limit (`max_upload_mb`) |
 | GET | `/api/account/data` | What the caller has stored (counts by kind) and whether the account can be deleted |
 | POST | `/api/account/erase` | Delete all of the caller's data: `password` (or `confirm: "DELETE"` in single-user mode), `delete_account` to remove the account too |
