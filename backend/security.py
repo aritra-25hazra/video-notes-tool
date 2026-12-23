@@ -64,7 +64,7 @@ def resolve_user(conn: HTTPConnection) -> Optional[dict]:
     if token.startswith(auth_service.API_KEY_PREFIX):
         return auth_service.verify_api_key(token)  # joins users: deleted accounts fail
     payload = auth_service.verify_token(token)
-    if payload is None or not auth_service.user_exists(payload.get("user_id")):
+    if payload is None or not auth_service.session_active(payload):  # signed out, or account gone
         return None
     return payload
 

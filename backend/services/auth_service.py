@@ -98,6 +98,16 @@ def init_auth_tables():
         );
 
         CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
+
+        -- One row per signed-in browser. A session token names its row, so
+        -- deleting the row (sign out) ends the token before it expires.
+        CREATE TABLE IF NOT EXISTS sessions (
+            id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            created_at REAL NOT NULL,
+            expires_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     """)
     conn.commit()
     conn.close()
@@ -194,16 +204,6 @@ def get_user(user_id: int) -> Optional[dict]:
     return dict(row) if row else None
 
 
-def user_exists(user_id) -> bool:
-    """Session tokens are signed, not stored: this is what makes a deleted
-    account's token stop working."""
-    conn = _get_conn()
-    try:
-        return conn.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is not None
-    finally:
-        conn.close()
-
-
 def check_password(user_id: int, password: str) -> bool:
     conn = _get_conn()
     try:
@@ -234,6 +234,7 @@ def delete_user(user_id: int) -> None:
     conn = _get_conn()
     try:
         conn.execute("DELETE FROM api_keys WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM audit_log WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
         conn.commit()
@@ -242,11 +243,23 @@ def delete_user(user_id: int) -> None:
 
 
 def create_token(user_id: int, username: str, role: str) -> str:
+    """Start a session and return its signed token."""
+    now = time.time()
+    sid = secrets.token_urlsafe(24)
+    conn = _get_conn()
+    try:
+        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
+        conn.execute("INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?,?,?,?)",
+                     (sid, user_id, now, now + TOKEN_EXPIRY))
+        conn.commit()
+    finally:
+        conn.close()
     payload = {
         "user_id": user_id,
         "username": username,
         "role": role,
-        "exp": time.time() + TOKEN_EXPIRY,
+        "sid": sid,
+        "exp": now + TOKEN_EXPIRY,
     }
     data = json.dumps(payload).encode()
     sig = hmac.new(JWT_SECRET.encode(), data, hashlib.sha256).hexdigest()
@@ -268,6 +281,57 @@ def verify_token(token: str) -> Optional[dict]:
         return payload
     except Exception:
         return None
+
+
+def session_active(payload: dict) -> bool:
+    """A verified token's session still exists and its account too. Tokens
+    from before sessions were stored have no sid and are refused."""
+    sid = payload.get("sid")
+    if not isinstance(sid, str) or not sid:
+        return False
+    conn = _get_conn()
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id "
+            "WHERE s.id = ? AND s.user_id = ? AND s.expires_at > ?",
+            (sid, payload.get("user_id"), time.time())).fetchone()
+    finally:
+        conn.close()
+    return row is not None
+
+
+def end_session(token: str) -> bool:
+    """Sign out: delete the session a (validly signed) token names."""
+    payload = verify_token(token or "")
+    if not payload or not payload.get("sid"):
+        return False
+    conn = _get_conn()
+    try:
+        n = conn.execute("DELETE FROM sessions WHERE id = ?", (payload["sid"],)).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    return n > 0
+
+
+def end_all_sessions(user_id: int) -> int:
+    """Sign out everywhere. API keys are separate and keep working."""
+    conn = _get_conn()
+    try:
+        n = conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,)).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    return n
+
+
+def count_sessions(user_id: int) -> int:
+    conn = _get_conn()
+    try:
+        return conn.execute("SELECT COUNT(*) FROM sessions WHERE user_id = ? AND expires_at > ?",
+                            (user_id, time.time())).fetchone()[0]
+    finally:
+        conn.close()
 
 
 def _hash_key(key: str) -> str:

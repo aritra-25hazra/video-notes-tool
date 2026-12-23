@@ -1018,14 +1018,32 @@ async def login(request: Request, username: str = Form(...), password: str = For
         raise HTTPException(401, "Invalid username or password")
     security.login_throttle.reset(ip, username)
     auth_service.log_action(result["user"]["id"], "login", "user", ip=ip)
-    response = JSONResponse(result)
+    # The token goes only into the HttpOnly cookie, never to page scripts.
+    response = JSONResponse({"user": result["user"]})
     security.set_session_cookie(response, request, result["token"])
     return response
 
 
 @app.post("/api/auth/logout")
-async def logout():
+async def logout(request: Request):
+    """Sign out: the session ends on the server too, not just in this browser."""
+    token = request.cookies.get(security.COOKIE_NAME)
+    if token:
+        auth_service.end_session(token)
     response = JSONResponse({"ok": True})
+    security.clear_session_cookie(response)
+    return response
+
+
+@app.post("/api/auth/logout-all")
+async def logout_everywhere(request: Request, user: dict = Depends(current_user)):
+    """End every browser session of this account, this one included."""
+    if user.get("local"):
+        raise HTTPException(400, "There are no sessions while AUTH_DISABLED is set.")
+    ended = auth_service.end_all_sessions(user["user_id"])
+    auth_service.log_action(user["user_id"], "logout_all", details=f"{ended} sessions",
+                            ip=_client_ip(request))
+    response = JSONResponse({"ok": True, "ended": ended})
     security.clear_session_cookie(response)
     return response
 

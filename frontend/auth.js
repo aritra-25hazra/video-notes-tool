@@ -145,6 +145,7 @@
       el('button', { class: 'account-item', role: 'menuitem', type: 'button', text: 'Extension & API keys', on: { click: openKeys } }),
       el('button', { class: 'account-item', role: 'menuitem', type: 'button', text: 'Privacy & data', on: { click: () => window.VNPrivacy?.open() } }),
       el('button', { class: 'account-item', role: 'menuitem', type: 'button', text: 'Sign out', on: { click: logout } }),
+      el('button', { class: 'account-item', role: 'menuitem', type: 'button', text: 'Sign out everywhere', on: { click: logoutEverywhere } }),
     ]);
 
     btn.addEventListener('click', (e) => {
@@ -162,6 +163,16 @@
 
   async function logout() {
     await realFetch('/api/auth/logout', { method: 'POST' });
+    location.href = '/app';
+  }
+
+  // Ends every browser session of the account (a lost laptop, a shared PC).
+  // API keys are separate: they are revoked in "Extension & API keys".
+  async function logoutEverywhere() {
+    document.getElementById('account-menu')?.classList.add('hidden');
+    if (!confirm('Sign out on every device and browser, this one included? API keys keep working.')) return;
+    const res = await realFetch('/api/auth/logout-all', { method: 'POST' });
+    if (!res.ok && res.status !== 401) { alert('Could not sign out everywhere. Try again.'); return; }
     location.href = '/app';
   }
 

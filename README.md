@@ -89,6 +89,7 @@ Login is on by default and every user sees only their own videos, decks and sear
 - The **first account** you create becomes the admin and takes over any history made before accounts existed.
 - The **browser extension** needs an API key: in the app open the account menu → *Extension & API keys*, create one, and paste it into the extension's settings.
 - For a single-user local demo, set `AUTH_DISABLED=1` in `.env` to turn login off.
+- **Signing out** ends the session on the server, so a copied cookie stops working too. *Sign out everywhere* in the account menu ends every browser session of the account (API keys are revoked separately). Sessions last 7 days.
 - **Privacy & data** (account menu, or the button at the foot of History) shows what is stored and deletes all of it: videos and their files, transcripts, chat search data, tasks, pinned notes, exams, study cards, share links and the Notion connection. Users can delete their account too, which also signs out every session and revokes API keys; the only admin keeps the account while other accounts exist. It asks for the password, or for `DELETE` typed out in single-user mode.
 - **Uploads** are limited to `MAX_UPLOAD_MB` (default 500). Larger files are refused before they are read, and the app warns as soon as one is picked.
 - **Email** (✉️ in the toolbar) needs `SMTP_HOST`, `SMTP_USER` and `SMTP_PASS` (see `.env.example`). It sends the same document as Notion and Google Docs to one address, and says which user sent it. Each user can send 5 an hour and 20 a day, and the server `EMAIL_DAILY_LIMIT` (default 100) a day, so the server's mail account can't be used for spam.
@@ -145,5 +146,6 @@ CI runs the same tests on Python 3.9 and 3.11 (`.github/workflows/ci.yml`).
 | POST | `/api/export/email/{job_id}` | Email the results to `to_email` (form field); 400 bad address, 429 over the limit, 502 send failed, 503 SMTP not set up |
 | POST | `/api/export/slack/{job_id}` | Post the results to Slack: `webhook_url` (form field) must be a `https://hooks.slack.com/...` incoming webhook; 400 other URLs, 502 Slack refused |
 | GET | `/api/limits` | Upload limit (`max_upload_mb`) |
+| POST | `/api/auth/logout` / `/api/auth/logout-all` | Sign out (ends this session on the server) / end every session of the account |
 | GET | `/api/account/data` | What the caller has stored (counts by kind) and whether the account can be deleted |
 | POST | `/api/account/erase` | Delete all of the caller's data: `password` (or `confirm: "DELETE"` in single-user mode), `delete_account` to remove the account too |
