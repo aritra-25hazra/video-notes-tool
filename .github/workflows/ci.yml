@@ -7,12 +7,17 @@ on:
 
 jobs:
   backend:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         # 3.9 is the local venv, 3.11 is the Docker image: code must run on both.
-        python-version: ["3.9", "3.11"]
+        # setup-python has no 3.9 build for ubuntu-latest (26.04), so 3.9 runs on 24.04.
+        include:
+          - python-version: "3.9"
+            os: ubuntu-24.04
+          - python-version: "3.11"
+            os: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
