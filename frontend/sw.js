@@ -42,3 +42,20 @@ self.addEventListener('fetch', event => {
     })
   );
 });
+
+// "Your notes are ready" notifications shown through the worker (Android):
+// a click focuses an open VideoNotes tab on that video, or opens one.
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || '/app';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+      for (const client of list) {
+        if ('focus' in client && new URL(client.url).origin === self.location.origin) {
+          return client.navigate(url).then(c => (c || client).focus());
+        }
+      }
+      return self.clients.openWindow(url);
+    })
+  );
+});

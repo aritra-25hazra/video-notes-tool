@@ -58,6 +58,14 @@ class Settings(BaseSettings):
             return 2
 
     @property
+    def app_url(self) -> Optional[str]:
+        """APP_URL: the address people open the app at (https://notes.example.com).
+        Emails link to it; without it they carry no link, because a link built
+        from the request's Host header could point anywhere."""
+        url = os.getenv("APP_URL", "").strip().rstrip("/")
+        return url if url.startswith(("https://", "http://")) and " " not in url else None
+
+    @property
     def cors_origins(self) -> list:
         """Extra browser origins allowed to call the API with cookies (comma
         separated). The bundled frontend is same-origin and needs none."""

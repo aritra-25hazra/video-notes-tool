@@ -114,11 +114,11 @@ def test_voice_clips_have_their_own_limit(make_user):
 
 def test_limits_endpoint(make_user, monkeypatch):
     alice = make_user()
-    assert alice.get("/api/limits").json() == {"max_upload_mb": 500}
+    assert alice.get("/api/limits").json()["max_upload_mb"] == 500
     monkeypatch.setenv("MAX_UPLOAD_MB", "1200")
-    assert alice.get("/api/limits").json() == {"max_upload_mb": 1200}
+    assert alice.get("/api/limits").json()["max_upload_mb"] == 1200
     monkeypatch.setenv("MAX_UPLOAD_MB", "lots")
-    assert alice.get("/api/limits").json() == {"max_upload_mb": 500}
+    assert alice.get("/api/limits").json()["max_upload_mb"] == 500
 
 
 def test_chunked_json_is_counted_too(make_user, make_job):

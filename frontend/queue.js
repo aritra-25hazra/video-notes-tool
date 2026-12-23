@@ -13,7 +13,7 @@
   const IDLE_POLL_MS = 10000; // only failed ones left: they can be retried elsewhere
   let panel = null;
   let timer = null;
-  let listed = new Set();  // ids shown at the last refresh
+  let listed = new Map();  // id -> job, as shown at the last refresh
   const removed = new Set(); // cancelled or removed from this page: gone, not finished
 
   function el(tag, attrs, children) {
@@ -77,12 +77,26 @@
     const active = jobs.filter(j => j.stage !== 'failed').length;
     const failed = jobs.length - active;
     const count = [active && `${active} processing or waiting`, failed && `${failed} failed`].filter(Boolean).join(' · ');
+    const toggle = active && window.VNNotify?.supported
+      ? el('button', { type: 'button', class: 'job-action queue-notify' }) : null;
     panel.appendChild(el('div', { class: 'mytasks-head' }, [
       el('h3', { class: 'mytasks-title', text: '⏳ In progress' }),
       el('span', { class: 'mytasks-count', text: count }),
+      toggle,
     ]));
+    if (toggle) window.VNNotify.bindToggle(toggle);
     panel.appendChild(el('ul', { class: 'queue-list' }, jobs.map(item)));
     panel.classList.remove('hidden');
+  }
+
+  async function notifyIfDone(id, job) {
+    if (!window.VNNotify?.on) return;
+    try {
+      const res = await fetch(`/api/status-poll/${encodeURIComponent(id)}`);
+      if (res.ok && (await res.json()).stage === 'completed') {
+        window.VNNotify.show('Your notes are ready', job?.label || '', id);
+      }
+    } catch (e) { /* no notification */ }
   }
 
   async function refresh() {
@@ -99,8 +113,15 @@
     const ids = new Set(data.jobs.map(j => j.job_id));
     const active = data.jobs.some(j => j.stage !== 'failed');
     // Gone since last time and not removed here: finished (or cancelled in another tab).
-    const finished = [...listed].filter(id => !ids.has(id) && !removed.has(id));
-    listed = ids;
+    const finished = [...listed.keys()].filter(id => !ids.has(id) && !removed.has(id));
+    data.jobs.forEach(job => {
+      const before = listed.get(job.job_id);
+      if (before && before.stage !== 'failed' && job.stage === 'failed') {
+        window.VNNotify?.show('Processing failed', `${job.label}: ${job.error || ''}`, job.job_id);
+      }
+    });
+    finished.forEach(id => notifyIfDone(id, listed.get(id)));
+    listed = new Map(data.jobs.map(j => [j.job_id, j]));
     render(data.jobs);
     if (finished.length) {
       if (typeof window.loadHistory === 'function') window.loadHistory();

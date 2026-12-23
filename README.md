@@ -94,6 +94,7 @@ Login is on by default and every user sees only their own videos, decks and sear
 - **Uploads** are limited to `MAX_UPLOAD_MB` (default 500). Larger files are refused before they are read, and the app warns as soon as one is picked.
 - **Email** (✉️ in the toolbar) needs `SMTP_HOST`, `SMTP_USER` and `SMTP_PASS` (see `.env.example`). It sends the same document as Notion and Google Docs to one address, and says which user sent it. Each user can send 5 an hour and 20 a day, and the server `EMAIL_DAILY_LIMIT` (default 100) a day, so the server's mail account can't be used for spam.
 - **Processing queue.** Videos wait in line and `MAX_CONCURRENT_JOBS` (default 2) run at once; the page says how many are ahead. The queue is kept in the database, so a restart picks up what was waiting or processing (a video that was interrupted three times is marked failed instead). *Cancel* stops a video and deletes its files; History lists everything in progress.
+- **Notifications.** On the processing screen, *Notify me* shows a browser notification when a video finishes or fails while the tab is in the background (History has the same switch), and the tab title shows the progress. *Email me when it's ready* sends one short email when SMTP is set up; it counts against the same sending limits, and links to the notes only when `APP_URL` is set.
 - **Failed videos** keep only their upload, for a day, so *Try again* works; partial audio and indexes are deleted at once. On start-up the server also removes job folders older than an hour that belong to no saved or queued video.
 
 ### Notion & Google Docs
@@ -127,6 +128,7 @@ CI runs the same tests on Python 3.9 and 3.11 (`.github/workflows/ci.yml`).
 | GET | `/api/status-poll/{job_id}` | Get processing status |
 | GET | `/api/queue` | The caller's videos that are waiting, processing or failed |
 | POST | `/api/jobs/{job_id}/cancel` | Stop a waiting or processing video (or drop a failed one) and delete its files |
+| POST / DELETE | `/api/jobs/{job_id}/notify` | Email `email` (form field) once the video is done or fails / stop |
 | POST | `/api/jobs/{job_id}/retry` | Run a failed video again from its kept upload or URL |
 | GET | `/api/results/{job_id}` | Get results |
 | POST | `/api/chat/{job_id}` | Q&A over video (answers cite `[MM:SS]`, sources carry `start` seconds) |

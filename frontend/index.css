@@ -265,8 +265,14 @@ h1, h2, h3, h4, .outfit { font-family: 'Outfit', sans-serif; font-weight: 700; l
 .stage-chip { padding: 4px 12px; border-radius: var(--radius-full); font-size: 0.75rem; font-weight: 600; text-transform: uppercase; background: var(--bg-glass); color: var(--text-muted); border: 1px solid transparent; transition: all 0.2s var(--ease); }
 .stage-chip.active { background: var(--text-primary); color: var(--bg-primary); }
 .stage-chip.done { border-color: var(--border); color: var(--text-secondary); }
-.progress-actions { display: flex; justify-content: flex-end; margin-top: var(--space-md); }
-.job-action { padding: 8px 18px; border: 1px solid var(--border); border-radius: var(--radius-full); background: transparent; color: var(--text-secondary); font: 600 0.85rem 'Inter', sans-serif; cursor: pointer; white-space: nowrap; transition: color 0.2s var(--ease), border-color 0.2s var(--ease); }
+.progress-actions { display: flex; justify-content: space-between; align-items: center; gap: var(--space-md); flex-wrap: wrap; margin-top: var(--space-md); }
+.notify-opts { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; min-width: 0; }
+.notify-email { display: flex; gap: var(--space-sm); align-items: center; }
+.notify-email .url-input { flex: none; width: 240px; max-width: 60vw; padding: 8px 16px; font-size: 0.9rem; background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-full); }
+.notify-email-set { font-size: 0.85rem; color: var(--text-secondary); }
+.link-btn { background: none; border: none; padding: 0; color: var(--text-primary); text-decoration: underline; cursor: pointer; font: inherit; }
+.job-action[aria-pressed="true"] { color: var(--text-primary); border-color: var(--text-primary); }
+.job-action { padding: 8px 18px; border: 1px solid var(--border); border-radius: var(--radius-full); background: transparent; color: var(--text-secondary); font: 600 0.85rem/1.25 'Inter', sans-serif; cursor: pointer; white-space: nowrap; transition: color 0.2s var(--ease), border-color 0.2s var(--ease); }
 .job-action:hover { color: var(--text-primary); border-color: var(--text-primary); }
 .job-action.danger:hover { color: #f87171; border-color: #f87171; }
 .job-action:disabled { opacity: 0.5; cursor: default; }

@@ -39,6 +39,7 @@ document.addEventListener('DOMContentLoaded', () => {
   setupNoteStyleSelector();
   setupFileUpload();
   setupProcessButton();
+  setupNotify();
   setupResultTabs();
   setupChat();
   setupExport();
@@ -244,7 +245,12 @@ async function loadLimits() {
   await Promise.resolve(window.VNAuth?.ready);
   try {
     const res = await fetch('/api/limits');
-    if (res.ok) state.maxUploadMb = (await res.json()).max_upload_mb || state.maxUploadMb;
+    if (res.ok) {
+      const data = await res.json();
+      state.maxUploadMb = data.max_upload_mb || state.maxUploadMb;
+      state.emailEnabled = !!data.email;
+      $('#notify-email-open')?.classList.toggle('hidden', !state.emailEnabled || !$('#notify-email-set')?.classList.contains('hidden'));
+    }
   } catch (e) { /* keep the default */ }
   const hint = $('#upload-limit');
   if (hint) hint.textContent = `MP4, MOV, MKV, MP3, WAV, M4A (max ${state.maxUploadMb} MB)`;
@@ -326,6 +332,55 @@ async function openExistingJob() {
   loadResults();
 }
 
+// ─── "Tell me when it's done" ─────────────────────────────
+const BASE_TITLE = document.title;
+
+function setupNotify() {
+  window.VNNotify?.bindToggle($('#notify-browser'));
+  $('#notify-email-open')?.addEventListener('click', () => {
+    $('#notify-email-open').classList.add('hidden');
+    $('#notify-email-form').classList.remove('hidden');
+    const input = $('#notify-email');
+    input.value = localStorage.getItem('vn_notify_email') || '';
+    input.focus();
+  });
+  $('#notify-email-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = $('#notify-email').value.trim();
+    const btn = e.target.querySelector('button');
+    btn.disabled = true;
+    try {
+      const fd = new FormData();
+      fd.append('email', email);
+      const res = await fetch(`/api/jobs/${state.jobId}/notify`, { method: 'POST', body: fd });
+      if (!res.ok) {
+        let detail = '';
+        try { detail = (await res.json()).detail; } catch (_) { /* not JSON */ }
+        throw new Error(typeof detail === 'string' && detail ? detail : `Could not save (${res.status})`);
+      }
+      localStorage.setItem('vn_notify_email', email);
+      showEmailNotice(true, email);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('#notify-email-undo')?.addEventListener('click', async () => {
+    await fetch(`/api/jobs/${state.jobId}/notify`, { method: 'DELETE' }).catch(() => {});
+    showEmailNotice(false);
+  });
+}
+
+function showEmailNotice(on, email) {
+  $('#notify-email-form')?.classList.add('hidden');
+  $('#notify-email-set')?.classList.toggle('hidden', !on);
+  $('#notify-email-open')?.classList.toggle('hidden', on || !state.emailEnabled);
+  if (on) $('#notify-email-text').textContent = `✉️ We'll email ${email || 'you'} when it's ready.`;
+}
+
+function jobEnded() { document.title = BASE_TITLE; }
+
 async function jobRequest(action) {
   const res = await fetch(`/api/jobs/${state.jobId}/${action}`, { method: 'POST' });
   if (res.ok) return res;
@@ -343,6 +398,7 @@ async function cancelJob() {
   try {
     await jobRequest('cancel').catch(err => { if (err.status !== 404) throw err; });
     clearInterval(state.pollInterval);
+    jobEnded();
     state.jobId = null;
     ['processing-section', 'error-section'].forEach(hideSection);
     $('#input-section').classList.remove('hidden');
@@ -396,6 +452,7 @@ async function startProcessing() {
   btn.disabled = true;
   $('#btn-text').textContent = 'Processing...';
   $('#btn-spinner').classList.remove('hidden');
+  showEmailNotice(false);
   showSection('processing-section');
   ['error-section', 'results-section', 'chat-section', 'summary-section', 'toolbar-section', 'quiz-section', 'coach-section', 'reading-section'].forEach(hideSection);
 
@@ -434,16 +491,28 @@ function startPolling() {
 async function pollStatus() {
   try {
     const res = await fetch(`/api/status-poll/${state.jobId}`);
-    if (res.status === 404) { clearInterval(state.pollInterval); showError('This video was cancelled.'); resetButton(); return; }
+    if (res.status === 404) { clearInterval(state.pollInterval); jobEnded(); showError('This video was cancelled.'); resetButton(); return; }
     const status = await res.json();
     updateProgress(status);
-    if (status.stage === 'completed') { clearInterval(state.pollInterval); await loadResults(); resetButton(); toast('Video processed successfully!', 'success'); }
-    else if (status.stage === 'failed') { clearInterval(state.pollInterval); showFailure(status); resetButton(); toast('Processing failed', 'error'); }
+    if (status.email_when_done && $('#notify-email-set')?.classList.contains('hidden')) {
+      showEmailNotice(true, localStorage.getItem('vn_notify_email')); // after a reload
+    }
+    if (status.stage === 'completed') {
+      clearInterval(state.pollInterval); jobEnded();
+      await loadResults(); resetButton(); toast('Video processed successfully!', 'success');
+      window.VNNotify?.show('Your notes are ready', state.results?.title || 'Open VideoNotes AI to read them.', state.jobId);
+    } else if (status.stage === 'failed') {
+      clearInterval(state.pollInterval); jobEnded();
+      showFailure(status); resetButton(); toast('Processing failed', 'error');
+      window.VNNotify?.show('Processing failed', status.message, state.jobId);
+    }
   } catch (_) {}
 }
 
 function updateProgress(status) {
   const pct = Math.max(0, status.progress || 0);
+  // Progress in the tab title, readable from any other tab.
+  document.title = `${status.stage === 'queued' ? '(waiting)' : `(${pct}%)`} ${BASE_TITLE}`;
   $('#progress-bar').style.width = pct + '%';
   $('#progress-percent').textContent = pct + '%';
   $('#progress-label').textContent = status.message || 'Processing...';

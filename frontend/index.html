@@ -252,6 +252,15 @@
                 <div class="stage-chip" data-stage="analyzing"><span class="dot"></span>Analytics</div>
             </div>
             <div class="progress-actions">
+                <div class="notify-opts">
+                    <button type="button" class="job-action" id="notify-browser" aria-pressed="false">🔔 Notify me</button>
+                    <button type="button" class="job-action hidden" id="notify-email-open">✉️ Email me when it's ready</button>
+                    <form class="notify-email hidden" id="notify-email-form">
+                        <input type="email" class="url-input" id="notify-email" placeholder="you@example.com" autocomplete="email" maxlength="254" required aria-label="Email address for the ready notice">
+                        <button type="submit" class="job-action">Save</button>
+                    </form>
+                    <span class="notify-email-set hidden" id="notify-email-set"><span id="notify-email-text"></span> <button type="button" class="link-btn" id="notify-email-undo">Undo</button></span>
+                </div>
                 <button type="button" class="job-action danger" id="cancel-job">Cancel</button>
             </div>
         </section>
@@ -426,6 +435,7 @@
     </div>
 
     <script src="/static/auth.js?v=3"></script>
+    <script src="/static/notify.js?v=1"></script>
     <script src="/static/app.js?v=14"></script>
     <script src="/static/features.js?v=2"></script>
     <script src="/static/notes-editor.js?v=1"></script>

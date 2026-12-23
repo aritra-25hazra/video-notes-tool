@@ -180,6 +180,7 @@ def init_db():
                 state TEXT NOT NULL,     -- queued | running | failed
                 error TEXT,
                 attempts INTEGER NOT NULL DEFAULT 0,
+                notify_email TEXT,       -- "email me when it's ready"
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -876,3 +877,8 @@ def queue_set(job_id: str, state: str, error: Optional[str] = None, bump_attempt
 def queue_remove(job_id: str) -> None:
     with get_db() as conn:
         conn.execute("DELETE FROM job_queue WHERE job_id = ?", (job_id,))
+
+
+def queue_set_notify(job_id: str, email: Optional[str]) -> None:
+    with get_db() as conn:
+        conn.execute("UPDATE job_queue SET notify_email = ? WHERE job_id = ?", (email, job_id))

@@ -390,14 +390,61 @@ async def _run_job(job_id: str) -> None:
         source = _job_source(row)
         if source is None:
             await _on_job_failed(job_id, "The uploaded file is gone. Upload the video again.")
-            return
-        db.queue_set(job_id, "running")
-        job_dir = settings.jobs_dir / job_id
-        job_dir.mkdir(parents=True, exist_ok=True)
-        await _process_pipeline(
-            job_id, source.get("url"), source.get("upload_path"), Language.coerce(row["language"]),
-            job_dir, row["note_style"], pretranscript=source.get("pretranscript"),
-            live_title=source.get("live_title"))
+        else:
+            db.queue_set(job_id, "running")
+            job_dir = settings.jobs_dir / job_id
+            job_dir.mkdir(parents=True, exist_ok=True)
+            await _process_pipeline(
+                job_id, source.get("url"), source.get("upload_path"), Language.coerce(row["language"]),
+                job_dir, row["note_style"], pretranscript=source.get("pretranscript"),
+                live_title=source.get("live_title"))
+    await _notify_finished(job_id)
+
+
+async def _notify_finished(job_id: str) -> None:
+    """Email the address left with "Email me when it's ready", once, when
+    the video is done or has failed. Counts against the sender's email limits."""
+    import html as _html
+    mem = jobs.get(job_id) or {}
+    to = mem.pop("notify_email", None)
+    if not to:
+        return
+    db.queue_set_notify(job_id, None)
+    stage = (mem.get("status") or {}).get("stage")
+    cfg = mailer.smtp_settings()
+    if not cfg or stage not in (ProcessingStage.COMPLETED.value, ProcessingStage.FAILED.value):
+        return
+    refused = mailer.limits.take(str(mem.get("user_id") or "local"), mailer.daily_limit())
+    if refused:
+        logger.warning(f"[{job_id}] Ready email not sent: {refused}")
+        return
+    title = " ".join(str((mem.get("result") or {}).get("title") or mem.get("label") or "your video").split())[:150]
+    link = f"{settings.app_url}/app?job={job_id}" if settings.app_url else None
+    if stage == ProcessingStage.COMPLETED.value:
+        subject = f"Your notes are ready: {title}"
+        lines = [f'VideoNotes AI has finished "{title}".']
+        action = ("Open your notes", link) if link else ("Open VideoNotes AI to read them.", None)
+    else:
+        subject = f"Processing failed: {title}"
+        lines = [f'VideoNotes AI could not process "{title}".', mem.get("error") or ""]
+        action = (("Try again (possible for a day)", link) if link else
+                  ("You can try again from the History page for a day.", None)) if _can_retry(job_id) else \
+                 ("Submit the video again to retry.", None)
+    footer = "You asked to be emailed when this video was processed. Nothing else will be sent."
+    text = "\n".join(lines + ["", f"{action[0]}: {action[1]}" if action[1] else action[0], "", "--", footer]) + "\n"
+    body = "".join(f"<p>{_html.escape(line)}</p>" for line in lines if line)
+    body += (f'<p><a href="{_html.escape(action[1], quote=True)}">{_html.escape(action[0])}</a></p>' if action[1]
+             else f"<p>{_html.escape(action[0])}</p>")
+    body += f'<hr><p style="color:#64748b;font-size:12px">{_html.escape(footer)}</p>'
+    msg = mailer.build_message(cfg, to, subject, text, f'<!DOCTYPE html><html><body>{body}</body></html>')
+    outcome = "failed"
+    try:
+        await asyncio.get_event_loop().run_in_executor(None, mailer.send, cfg, msg)
+        outcome = "sent"
+    except mailer.MailError as e:
+        logger.warning(f"[{job_id}] Ready email failed: {e}")
+    auth_service.log_action(mem.get("user_id"), "email_notify", job_id,
+                            details=f"{outcome}, to @{to.rsplit('@', 1)[1].lower()}")
 
 
 def _can_retry(job_id: str) -> bool:
@@ -436,6 +483,8 @@ async def _resume_queue() -> None:
             continue
         _remember(job_id, row["user_id"], row["language"], row["note_style"], row["url"], row["label"] or "")
         jobs[job_id]["queued_at"] = row["created_at"]
+        if row.get("notify_email") and row["state"] != "failed":
+            jobs[job_id]["notify_email"] = row["notify_email"]
         if row["state"] == "failed":
             jobs[job_id]["error"] = row["error"] or "Processing failed."
             update_job(job_id, ProcessingStage.FAILED, jobs[job_id]["error"])
@@ -610,7 +659,7 @@ async def _save_upload(file: UploadFile, job_dir: Path) -> Path:
 @app.get("/api/limits")
 async def limits():
     """Limits the frontend checks before sending anything."""
-    return {"max_upload_mb": settings.max_upload_mb}
+    return {"max_upload_mb": settings.max_upload_mb, "email": mailer.smtp_settings() is not None}
 
 
 @app.get("/api/status/{job_id}", dependencies=JobAccess)
@@ -651,6 +700,7 @@ def _status_of(job_id: str) -> dict:
             status["message"] = f"Waiting in line: {ahead} video{'s' if ahead > 1 else ''} ahead of this one."
     elif stage == ProcessingStage.FAILED.value:
         status["can_retry"] = _can_retry(job_id)
+    status["email_when_done"] = bool(jobs[job_id].get("notify_email"))
     return status
 
 
@@ -689,6 +739,31 @@ async def cancel_job(job_id: str):
         raise HTTPException(404, "Job not found")
     await _delete_job_everywhere(job_id)
     return {"cancelled": True}
+
+
+@app.post("/api/jobs/{job_id}/notify", dependencies=JobAccess)
+async def notify_when_done(job_id: str, email: str = Form(...)):
+    """Email this address once the video is processed (or fails)."""
+    to = (email or "").strip()
+    if not mailer.valid_address(to):
+        raise HTTPException(400, "Enter one valid email address.")
+    if not mailer.smtp_settings():
+        raise HTTPException(503, "Email is not set up on this server.")
+    mem = jobs.get(job_id)
+    stage = ((mem or {}).get("status") or {}).get("stage")
+    if not mem or stage in (None, ProcessingStage.COMPLETED.value, ProcessingStage.FAILED.value):
+        raise HTTPException(409, "This video has already finished.")
+    mem["notify_email"] = to
+    db.queue_set_notify(job_id, to)
+    return {"email_when_done": True}
+
+
+@app.delete("/api/jobs/{job_id}/notify", dependencies=JobAccess)
+async def stop_notify(job_id: str):
+    if job_id in jobs:
+        jobs[job_id].pop("notify_email", None)
+    db.queue_set_notify(job_id, None)
+    return {"email_when_done": False}
 
 
 @app.post("/api/jobs/{job_id}/retry", dependencies=JobAccess)
