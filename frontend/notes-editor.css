@@ -101,3 +101,25 @@
   .ann-item { grid-template-columns: 1fr; gap: var(--space-sm); }
   .ann-chip { justify-self: start; }
 }
+
+/* Highlights: ==text== in the notes, like a marker pen */
+.notes-content mark {
+  background: linear-gradient(transparent 6%, rgba(250, 204, 21, 0.88) 6%, rgba(250, 204, 21, 0.88) 94%, transparent 94%);
+  color: #111111; border-radius: 3px; padding: 0 2px;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+.notes-content mark strong, .notes-content mark em { color: inherit; }
+[data-theme="light"] .notes-content mark {
+  background: linear-gradient(transparent 6%, #fde68a 6%, #fde68a 94%, transparent 94%);
+  color: var(--text-primary);
+}
+
+.hl-btn {
+  position: absolute; z-index: 900; padding: 7px 12px;
+  font-family: inherit; font-size: 0.85rem; font-weight: 600; line-height: 1.25;
+  color: var(--bg-primary); background: var(--text-primary);
+  border: none; border-radius: var(--radius-full); box-shadow: var(--shadow-md);
+  cursor: pointer; white-space: nowrap;
+}
+.hl-btn:hover { opacity: 0.9; }
+.hl-btn:focus-visible { outline: 2px solid var(--blob-1); outline-offset: 2px; }

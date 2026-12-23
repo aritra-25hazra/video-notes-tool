@@ -15,7 +15,7 @@ from services.transcription import format_timestamp
 # ─── Markdown → blocks ────────────────────────────────────────────
 # block: {"type": heading|paragraph|bullet|number|todo|quote|code|divider,
 #         "level": int, "runs": [run], "checked": bool, "text": str (code)}
-# run:   {"text": str, "bold": bool, "italic": bool, "code": bool, "link": str|None}
+# run:   {"text": str, "bold": bool, "italic": bool, "code": bool, "highlight": bool, "link": str|None}
 
 _FENCE = re.compile(r"^\s*```")
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
@@ -24,13 +24,22 @@ _TODO = re.compile(r"^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$")
 _BULLET = re.compile(r"^(\s*)[-*+]\s+(.*)$")
 _NUMBER = re.compile(r"^(\s*)\d{1,3}[.)]\s+(.*)$")
 _QUOTE = re.compile(r"^\s*>\s?(.*)$")
+# ==text== is a highlight (as in Obsidian): no line breaks, no "==" inside,
+# no space just inside the markers. The page (app.js) uses the same rule.
+HIGHLIGHT = re.compile(r"==(?=[^\s=])((?:[^=\n]|=(?!=))*?[^\s=])==")
 _INLINE = re.compile(
-    r"\*\*(?P<bold>.+?)\*\*"
+    r"==(?P<mark>(?=[^\s=])(?:[^=\n]|=(?!=))*?[^\s=])=="
+    r"|\*\*(?P<bold>.+?)\*\*"
     r"|`(?P<code>[^`]+)`"
     r"|\[(?P<ltext>[^\]]+)\]\((?P<url>(?:[^()\s]|\([^()\s]*\))+)\)"
     r"|(?<![\w*])\*(?P<em>[^*\s](?:[^*]*?[^*\s])?)\*(?![\w*])"
 )
 MAX_LIST_LEVEL = 1  # Notion takes two levels in one request; deeper items join level 1
+
+
+def strip_highlights(text: str) -> str:
+    """The notes without highlight markers: what the words say."""
+    return HIGHLIGHT.sub(r"\1", text or "")
 
 
 def safe_url(url: str) -> Optional[str]:
@@ -42,12 +51,19 @@ def parse_inline(text: str) -> list:
 
     def plain(s, **style):
         if s:
-            runs.append({"text": s, "bold": False, "italic": False, "code": False, "link": None, **style})
+            runs.append({"text": s, "bold": False, "italic": False, "code": False, "highlight": False,
+                         "link": None, **style})
+
+    def styled(inner, flag):  # bold and highlight may hold other styles
+        for r in parse_inline(inner):
+            runs.append({**r, flag: True})
 
     for m in _INLINE.finditer(text):
         plain(text[pos:m.start()])
-        if m.group("bold") is not None:
-            plain(m.group("bold"), bold=True)
+        if m.group("mark") is not None:
+            styled(m.group("mark"), "highlight")
+        elif m.group("bold") is not None:
+            styled(m.group("bold"), "bold")
         elif m.group("code") is not None:
             plain(m.group("code"), code=True)
         elif m.group("ltext") is not None:
@@ -192,6 +208,10 @@ def _runs_html(runs: list) -> str:
             s = f"<em>{s}</em>"
         if r["bold"]:
             s = f"<strong>{s}</strong>"
+        if r.get("highlight"):
+            # A styled span, not <mark>: Google Docs import and email clients
+            # all keep an inline background colour.
+            s = f'<span style="background-color:#fef08a">{s}</span>'
         if r["link"]:
             s = f'<a href="{html.escape(r["link"], quote=True)}">{s}</a>'
         out.append(s)
@@ -382,6 +402,8 @@ def _rich_text(runs: list) -> list:
             if r["link"]:
                 piece["text"]["link"] = {"url": r["link"]}
             styles = {k: True for k in ("bold", "italic", "code") if r[k]}
+            if r.get("highlight"):
+                styles["color"] = "yellow_background"
             if styles:
                 piece["annotations"] = styles
             out.append(piece)

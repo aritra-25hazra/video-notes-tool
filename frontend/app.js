@@ -866,7 +866,7 @@ async function generateAudioRecap() {
 }
 
 function fallbackBrowserTTS() {
-  const text = state.results?.notes || '';
+  const text = (state.results?.notes || '').replace(HIGHLIGHT_RE, '$1');  // never read "==" aloud
   if (!text || !window.speechSynthesis) return;
   if (speechSynthesis.speaking) { speechSynthesis.cancel(); return; }
   const u = new SpeechSynthesisUtterance(text.substring(0, 5000));
@@ -1168,10 +1168,15 @@ function btnLabel(btn, text) {
   if (label) label.textContent = text; else btn.textContent = text;
 }
 
+// A highlight: ==text==, no space or "=" just inside the markers, one line.
+// Kept free of lookbehind so older Safari can parse it.
+const HIGHLIGHT_RE = /==(?=[^\s=])((?:[^=\n]|=(?!=))*?[^\s=])==/g;
+
 function markdownToHtml(md) {
   if (!md) return '';
   // Escape first so LLM output can never inject live HTML (XSS-safe render path)
   return escapeHtml(md)
+    .replace(HIGHLIGHT_RE, '<mark>$1</mark>')  // ==text== (same rule as doc_export.HIGHLIGHT)
     .replace(/^### (.+)$/gm, '<h3>$1</h3>').replace(/^## (.+)$/gm, '<h2>$1</h2>').replace(/^# (.+)$/gm, '<h1>$1</h1>')
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\*(.+?)\*/g, '<em>$1</em>')
     .replace(/^- (.+)$/gm, '<li>$1</li>').replace(/(<li>.*<\/li>\n?)+/gs, '<ul>$&</ul>')

@@ -1169,7 +1169,7 @@ async def _quiz_for(job_id: str, num_questions: int, regenerate: bool = False) -
     async def produce(result: dict) -> tuple:
         # Notes are what the user reads and may have edited; the raw
         # transcript is only a fallback for jobs without notes.
-        source = result.get("notes") or ""
+        source = doc_export.strip_highlights(result.get("notes") or "")
         if not source.strip():
             source = (db.get_job(job_id) or {}).get("transcript", "") or ""
         try:
@@ -1231,7 +1231,7 @@ async def get_subtitles(job_id: str, format: str = "srt"):
     else:
         # Try to get from the timestamps as fallback
         segments = [{"start": i * 5, "end": (i + 1) * 5, "text": w}
-                    for i, w in enumerate(result.get("notes", "").split(". ")[:50])]
+                    for i, w in enumerate(doc_export.strip_highlights(result.get("notes", "")).split(". ")[:50])]
 
     if format == "vtt":
         content = subtitle_service.generate_vtt(segments)
@@ -1708,7 +1708,7 @@ async def generate_reading_list(job_id: str, regenerate: bool = False):
     """Further-reading suggestions from the notes, generated once per notes version."""
 
     async def produce(result: dict) -> tuple:
-        notes = result.get("notes", "")[:3000]
+        notes = doc_export.strip_highlights(result.get("notes", ""))[:3000]
         prompt = f"""Based on these video notes, suggest 8-10 related resources for further learning.
 Return ONLY a JSON array with objects having: "title", "author", "type" (book/article/paper/video/course), "url" (Wikipedia or known URL if possible), "relevance" (why this is relevant).
 
@@ -1838,9 +1838,15 @@ async def _llm_json(prompt: str):
         return None
 
 
+def _content_version(result: dict) -> int:
+    """The notes version that AI outputs follow. Adding or removing a highlight
+    makes a new notes_version but keeps this one, so it costs no LLM calls."""
+    return int(result.get("notes_content_version", result.get("notes_version", 0)))
+
+
 def _ai_cache_hit(result: dict, key: str, follows_notes: bool) -> Optional[dict]:
     """The cached entry for key, if it is still valid for these notes."""
-    version = int(result.get("notes_version", 0)) if follows_notes else 0
+    version = _content_version(result) if follows_notes else 0
     entry = (result.get("ai_cache") or {}).get(key)
     if isinstance(entry, dict) and entry.get("version") == version:
         return entry
@@ -1854,7 +1860,7 @@ async def _cached_ai(job_id: str, key: str, produce, *, follows_notes: bool, reg
     cacheable, so the next request tries again instead of being stuck.
     """
     def version_of(result: dict) -> int:
-        return int(result.get("notes_version", 0)) if follows_notes else 0
+        return _content_version(result) if follows_notes else 0
 
     def hit(result: dict):
         return _ai_cache_hit(result, key, follows_notes)
@@ -1901,7 +1907,7 @@ async def get_key_quotes(job_id: str, regenerate: bool = False):
     every load, so they are generated once per notes version."""
 
     async def produce(result: dict) -> tuple:
-        notes = result.get("notes", "")[:4000]
+        notes = doc_export.strip_highlights(result.get("notes", ""))[:4000]
         timestamps = result.get("timestamps", [])
         ts_context = "\n".join(f"{t.get('time','')} — {t.get('summary','')}" for t in timestamps[:20])
         prompt = f"""Extract the 8 most impactful, memorable, or insightful quotes from this video transcript.
@@ -1947,7 +1953,7 @@ async def create_audio_recap(job_id: str, regenerate: bool = False):
     from services import tts_service
 
     result = _load_result_any(job_id)
-    notes = result.get("notes", "")
+    notes = doc_export.strip_highlights(result.get("notes", ""))  # read aloud: no "==" markers
     if not notes:
         raise HTTPException(400, "No notes available for this job")
 
@@ -2136,10 +2142,10 @@ async def get_mindmap(job_id: str, use_llm: bool = True, regenerate: bool = Fals
     from services import mindmap_service
 
     if not use_llm:  # the outline build is local and instant: nothing to cache
-        return mindmap_service.build_mindmap_sync(_load_result_any(job_id))
+        return mindmap_service.build_mindmap_sync(_plain_notes(_load_result_any(job_id)))
 
     async def produce(result: dict) -> tuple:
-        payload = await mindmap_service.build_mindmap(result, use_llm=True)
+        payload = await mindmap_service.build_mindmap(_plain_notes(result), use_llm=True)
         # Only the AI map is cached; caching the fallback outline would stop
         # a later request from ever getting the AI version.
         return payload, payload.get("source") == "llm"
@@ -2473,6 +2479,23 @@ def _save_result(job_id: str, result: dict) -> None:
     db.update_job_result(job_id, result)
 
 
+def _plain_notes(result: dict) -> dict:
+    """The result with its notes' highlight markers removed, for code that
+    turns note lines into labels (the mind map)."""
+    return {**result, "notes": doc_export.strip_highlights(result.get("notes") or "")}
+
+
+def _set_notes(result: dict, notes: str) -> None:
+    """New notes text and version; the content version moves only when more
+    than highlights changed."""
+    same_words = doc_export.strip_highlights(notes) == doc_export.strip_highlights(result.get("notes", ""))
+    content = _content_version(result)
+    result["notes_version"] = int(result.get("notes_version", 0)) + 1
+    result["notes_content_version"] = content if same_words else result["notes_version"]
+    result["notes"] = notes
+    result["summary"] = doc_export.strip_highlights(notes)[:500]
+
+
 def _notes_state(result: dict) -> dict:
     return {
         "notes": result.get("notes", ""),
@@ -2496,9 +2519,7 @@ async def update_notes(job_id: str, body: NotesUpdate):
         })
     if "notes_original" not in result:
         result["notes_original"] = result.get("notes", "")  # keep the AI draft for "restore"
-    result["notes"] = body.notes
-    result["summary"] = body.notes[:500]
-    result["notes_version"] = current + 1
+    _set_notes(result, body.notes)
     result["notes_edited_at"] = time.time()
     _save_result(job_id, result)
     return _notes_state(result)
@@ -2510,10 +2531,8 @@ async def revert_notes(job_id: str):
     result = dict(_load_result_any(job_id))
     if "notes_original" not in result:
         raise HTTPException(400, "These notes have not been edited")
-    result["notes"] = result.pop("notes_original")
-    result["summary"] = result["notes"][:500]
+    _set_notes(result, result.pop("notes_original"))
     result.pop("notes_edited_at", None)
-    result["notes_version"] = int(result.get("notes_version", 0)) + 1
     _save_result(job_id, result)
     return _notes_state(result)
 
@@ -2673,7 +2692,7 @@ EXAM_GRACE_SECONDS = 15  # network slack before a timed attempt counts as overti
 async def _exam_bank(job_id: str, regenerate: bool = False) -> list:
     """The video's question bank, written once per notes version."""
     async def produce(result: dict) -> tuple:
-        notes = result.get("notes") or ""
+        notes = doc_export.strip_highlights(result.get("notes") or "")
         if not notes.strip():
             notes = (db.get_job(job_id) or {}).get("transcript", "") or ""
         moments = [m for m in (result.get("timestamps") or []) if isinstance(m, dict)]

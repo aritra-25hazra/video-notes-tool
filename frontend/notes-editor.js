@@ -93,7 +93,7 @@
 
     if (ed.editing) {
       bar.append(
-        node('span', { class: 'notes-status', text: 'Editing · Markdown · Ctrl/⌘+S saves · Esc cancels' }),
+        node('span', { class: 'notes-status', text: 'Editing · Markdown · ==text== highlights · Ctrl/⌘+S saves · Esc cancels' }),
         node('div', { class: 'notes-actions' }, [
           node('button', { class: 'toolbar-btn', type: 'button', text: 'Cancel', on: { click: cancelEdit } }),
           node('button', { class: 'toolbar-btn active', type: 'button', id: 'notes-save', text: ed.saving ? 'Saving…' : 'Save', on: { click: save } }),
@@ -257,6 +257,179 @@
   window.addEventListener('beforeunload', (e) => {
     if (ed.editing && ed.dirty) { e.preventDefault(); e.returnValue = ''; }
   });
+
+  // ═══════════════════════════════════════════════════════
+  //  Highlighter — select text in the notes, mark it ==like this==
+  // ═══════════════════════════════════════════════════════
+  // The rendered notes are made from Markdown, so a selection has to be
+  // found again in the source. Every step checks itself and refuses rather
+  // than guess: a highlight in the wrong place is worse than none.
+  const hl = { btn: null, range: null, remove: [], busy: false };
+  const highlightRe = () => new RegExp(HIGHLIGHT_RE.source, 'g');
+  const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  function hlButton() {
+    if (hl.btn) return hl.btn;
+    hl.btn = node('button', {
+      class: 'hl-btn hidden', type: 'button', id: 'hl-btn',
+      on: {
+        // Keep the selection: a plain click would clear it first.
+        mousedown: (e) => e.preventDefault(),
+        click: applyHighlight,
+      },
+    });
+    document.body.appendChild(hl.btn);
+    return hl.btn;
+  }
+
+  function hideHlButton() {
+    if (hl.btn) hl.btn.classList.add('hidden');
+    hl.range = null;
+  }
+
+  function onSelection() {
+    if (hl.busy) return;
+    const host = $('#notes-content');
+    const sel = window.getSelection();
+    if (!host || !sel || sel.isCollapsed || !sel.rangeCount || ed.editing || !ed.jobId
+        || ed.jobId !== state.jobId || host.classList.contains('hidden')) { hideHlButton(); return; }
+    const range = sel.getRangeAt(0);
+    if (!host.contains(range.commonAncestorContainer) || !range.toString().trim()) { hideHlButton(); return; }
+
+    hl.range = range.cloneRange();
+    hl.remove = [...host.querySelectorAll('mark')].filter((m) => range.intersectsNode(m));
+    const btn = hlButton();
+    btn.textContent = hl.remove.length ? '✕ Remove highlight' : '🖍 Highlight';
+    btn.classList.remove('hidden');
+
+    const rect = range.getBoundingClientRect();
+    const w = btn.offsetWidth;
+    const left = Math.min(Math.max(8, rect.left + rect.width / 2 - w / 2), document.documentElement.clientWidth - w - 8);
+    btn.style.left = `${left + window.scrollX}px`;
+    btn.style.top = `${rect.bottom + window.scrollY + 8}px`;
+  }
+
+  // Where the selection is in the source, or a reason it can't be placed.
+  function locateSelection(source, host, range) {
+    const raw = range.toString();
+    const needle = raw.trim();
+    if (!needle) return { error: 'Select some text first.' };
+    if (/[\n\r]/.test(window.getSelection().toString().trim()) || needle.length > 2000) {
+      return { error: 'Select text within one line or bullet.' };
+    }
+    if (needle.includes('==') || needle.startsWith('=') || needle.endsWith('=')) {
+      return { error: 'Leave out the "=" signs when you select.' };
+    }
+
+    const before = document.createRange();
+    before.setStart(host, 0);
+    before.setEnd(range.startContainer, range.startOffset);
+    const start = before.toString().length + (raw.length - raw.trimStart().length);
+
+    // The k-th time this text appears on screen is the k-th time it appears
+    // in the source: true only when both counts agree.
+    const shown = host.textContent;
+    let k = -1, n = 0;
+    for (let i = shown.indexOf(needle); i !== -1; i = shown.indexOf(needle, i + needle.length)) {
+      if (i === start) k = n;
+      n++;
+    }
+    const pattern = new RegExp([...needle].map(escRe).join('\\**'), 'g');
+    const found = [...source.matchAll(pattern)];
+    if (k < 0 || found.length !== n) return { error: 'Select a little more text so it is unique in the notes.' };
+
+    // Don't cut **bold** or *italic* markers in half: take the whole marker.
+    let s = found[k].index, e = s + found[k][0].length;
+    const balanced = (a, b) => {
+      const slice = source.slice(a, b);
+      const doubles = (slice.match(/\*\*/g) || []).length;
+      const singles = (slice.replace(/\*\*/g, '').match(/\*/g) || []).length;
+      return doubles % 2 === 0 && singles % 2 === 0;
+    };
+    const starsBefore = (source.slice(0, s).match(/\**$/) || [''])[0].length;
+    const starsAfter = (source.slice(e).match(/^\**/) || [''])[0].length;
+    const fit = [[s, e], [s - starsBefore, e], [s, e + starsAfter], [s - starsBefore, e + starsAfter]]
+      .find(([a, b]) => balanced(a, b));
+    if (!fit) return { error: 'Select the whole bold part, or text inside it.' };
+    [s, e] = fit;
+    if (source[s - 1] === '=' || source[e] === '=') return { error: 'Leave out the "=" signs when you select.' };
+    return { start: s, end: e };
+  }
+
+  function sameText(a, b) {
+    const box = (md) => { const d = document.createElement('div'); d.innerHTML = markdownToHtml(md); return d; };
+    const x = box(a), y = box(b);
+    return { same: x.textContent === y.textContent, marks: [x, y].map((d) => d.querySelectorAll('mark').length) };
+  }
+
+  function withHighlight(source, host, range) {
+    const at = locateSelection(source, host, range);
+    if (at.error) return at;
+    const next = `${source.slice(0, at.start)}==${source.slice(at.start, at.end)}==${source.slice(at.end)}`;
+    const check = sameText(source, next);
+    if (!check.same || check.marks[1] !== check.marks[0] + 1) return { error: 'This part of the notes can’t be highlighted.' };
+    return { notes: next };
+  }
+
+  function withoutHighlights(source, host, marks) {
+    const all = [...host.querySelectorAll('mark')];
+    const found = [...source.matchAll(highlightRe())];
+    if (found.length !== all.length) return { error: 'Couldn’t match the highlights to the notes. Use ✏️ Edit notes instead.' };
+    let next = source;
+    marks.map((m) => all.indexOf(m)).sort((a, b) => b - a).forEach((i) => {
+      const m = found[i];
+      next = next.slice(0, m.index) + m[1] + next.slice(m.index + m[0].length);
+    });
+    const check = sameText(source, next);
+    if (!check.same || check.marks[1] !== check.marks[0] - marks.length) return { error: 'Couldn’t remove that highlight. Use ✏️ Edit notes instead.' };
+    return { notes: next };
+  }
+
+  async function applyHighlight() {
+    // A click right after the selection moved beats the debounce: read it now.
+    // (A tap may clear the selection on touch screens; then keep the saved one.)
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) { clearTimeout(selTimer); onSelection(); }
+    const host = $('#notes-content');
+    const range = hl.range;
+    const source = (state.results && state.results.notes) || '';
+    if (!range || !host || hl.busy || ed.editing) return;
+    const change = hl.remove.length ? withoutHighlights(source, host, hl.remove) : withHighlight(source, host, range);
+    if (change.error) { toast(change.error, 'info'); return; }
+
+    hl.busy = true;
+    hideHlButton();
+    try {
+      const res = await fetch(`/api/notes/${ed.jobId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ notes: change.notes, base_version: ed.version }),
+      });
+      if (res.status === 409) {
+        applyState((await res.json()).detail);
+        renderToolbar();
+        toast('These notes changed in another tab. Showing the latest — try again.', 'info');
+        return;
+      }
+      if (!res.ok) { toast(await detail(res), 'error'); return; }
+      applyState(await res.json());
+      renderToolbar();
+      window.getSelection()?.removeAllRanges();
+    } catch (e) {
+      toast('Could not reach the server. The highlight was not saved.', 'error');
+    } finally {
+      hl.busy = false;
+    }
+  }
+
+  let selTimer = null;
+  document.addEventListener('selectionchange', () => {
+    clearTimeout(selTimer);
+    selTimer = setTimeout(onSelection, 120);
+  });
+  // The button sits in page coordinates: hide it when something else scrolls.
+  document.addEventListener('scroll', (e) => { if (e.target !== document) hideHlButton(); }, true);
+  window.addEventListener('resize', hideHlButton);
 
   // ═══════════════════════════════════════════════════════
   //  My Notes — personal notes pinned to a moment

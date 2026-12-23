@@ -14,6 +14,7 @@ pinned: false
 ## Features
 
 - **📝 Organized Notes** — AI-generated hierarchical notes from any video
+- **🖍 Highlights** — Select text in the notes and press *Highlight*, like a marker pen; select it again to remove it. Highlights are stored as `==text==` (as in Obsidian), so they can be typed in the editor too, and show up in PDF, Google Docs, Notion and email exports. Highlighting doesn't change the words, so the quiz, exam questions and other AI panels stay cached instead of being written again
 - **⏱️ Key Timestamps** — Important moments with time codes and importance ratings
 - **✅ Tasks** — Action items, decisions and follow-ups extracted automatically, then tracked as tasks: status (to do / in progress / done), owner, due date, overdue flags, a "My tasks" list across every video on the History page, and export to any calendar (.ics), Google Calendar (one click per task) or CSV (Sheets, Excel, Todoist, Notion, Trello)
 - **📝 Exam Mode** — Closed-book practice exams written from your notes: the notes and video hide while you answer, options are shuffled, grading happens on the server, and an optional timer submits for you. Each question has a topic, so you see which topics need work, practise only those, and jump back to the moment in the video that explains them. History lists your weak topics across every video
