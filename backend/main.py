@@ -17,12 +17,25 @@ ssl._create_default_https_context = ssl.create_default_context
 # temporary symlink so any subprocess can find it as plain "ffmpeg".
 import tempfile, shutil, pathlib
 import imageio_ffmpeg as _iio_ffmpeg
+
+
+def _link_ffmpeg(real: str, bin_dir: pathlib.Path) -> None:
+    """Make bin_dir/ffmpeg a symlink to real. The link outlives what it points
+    to (a rebuilt venv, a newer imageio-ffmpeg), so a stale or broken link is
+    replaced: in one atomic step, so "ffmpeg" never goes missing meanwhile."""
+    bin_dir.mkdir(exist_ok=True)
+    link = bin_dir / "ffmpeg"
+    if link.is_symlink() and os.readlink(link) == real:
+        return
+    tmp = bin_dir / f"ffmpeg.{os.getpid()}.tmp"
+    tmp.unlink(missing_ok=True)
+    tmp.symlink_to(real)
+    os.replace(tmp, link)
+
+
 _ffmpeg_real = _iio_ffmpeg.get_ffmpeg_exe()
 _ffmpeg_bin_dir = pathlib.Path(tempfile.gettempdir()) / "videonotes_ffmpeg_bin"
-_ffmpeg_bin_dir.mkdir(exist_ok=True)
-_ffmpeg_link = _ffmpeg_bin_dir / "ffmpeg"
-if not _ffmpeg_link.exists():
-    _ffmpeg_link.symlink_to(_ffmpeg_real)
+_link_ffmpeg(_ffmpeg_real, _ffmpeg_bin_dir)
 os.environ["PATH"] = str(_ffmpeg_bin_dir) + os.pathsep + os.environ.get("PATH", "")
 # ───────────────────────────────────────────────────────────────────────────
 
