@@ -49,6 +49,15 @@ class Settings(BaseSettings):
             return 500
 
     @property
+    def max_concurrent_jobs(self) -> int:
+        """Videos processed at the same time (MAX_CONCURRENT_JOBS, default 2);
+        the rest wait in line. Transcription is heavy, so keep this small."""
+        try:
+            return min(8, max(1, int(os.getenv("MAX_CONCURRENT_JOBS", "").strip() or 2)))
+        except ValueError:
+            return 2
+
+    @property
     def cors_origins(self) -> list:
         """Extra browser origins allowed to call the API with cookies (comma
         separated). The bundled frontend is same-origin and needs none."""

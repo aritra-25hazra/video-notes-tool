@@ -164,6 +164,26 @@ def init_db():
                 updated_at REAL NOT NULL,
                 PRIMARY KEY (owner_key, provider)
             );
+
+            -- Videos waiting, processing or failed: enough to run them again
+            -- after a restart. A job leaves this table when it is saved to
+            -- jobs, cancelled, or its failure expires.
+            CREATE TABLE IF NOT EXISTS job_queue (
+                job_id TEXT PRIMARY KEY,
+                user_id INTEGER,
+                url TEXT,
+                label TEXT,              -- what the user calls it: the URL or file name
+                upload_name TEXT,        -- the upload inside the job folder
+                live_title TEXT,         -- set for live recordings (pretranscript.json)
+                language TEXT NOT NULL,
+                note_style TEXT NOT NULL,
+                state TEXT NOT NULL,     -- queued | running | failed
+                error TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_job_queue_user ON job_queue(user_id);
         """)
         _add_column_if_missing(conn, "jobs", "user_id", "INTEGER")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id)")
@@ -818,3 +838,41 @@ def user_data_counts(user_id: Optional[int]) -> dict:
         counts["exams"] = count("SELECT COUNT(*) FROM exam_attempts t JOIN jobs ON jobs.id = t.job_id "
                                 "WHERE {owner} AND t.submitted_at IS NOT NULL")
     return counts
+
+
+# ─── Job queue ────────────────────────────────────────────────────
+
+def queue_add(job_id: str, user_id: Optional[int], language: str, note_style: str, label: str,
+              url: Optional[str] = None, upload_name: Optional[str] = None,
+              live_title: Optional[str] = None) -> None:
+    now = time.time()
+    with get_db() as conn:
+        conn.execute(
+            "INSERT INTO job_queue (job_id, user_id, url, label, upload_name, live_title, language, note_style,"
+            " state, attempts, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?, 'queued', 0, ?, ?)",
+            (job_id, user_id, url, label, upload_name, live_title, language, note_style, now, now))
+
+
+def queue_get(job_id: str) -> Optional[dict]:
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM job_queue WHERE job_id = ?", (job_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def queue_all() -> list:
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM job_queue ORDER BY created_at").fetchall()
+    return [dict(r) for r in rows]
+
+
+def queue_set(job_id: str, state: str, error: Optional[str] = None, bump_attempts: bool = False) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE job_queue SET state = ?, error = ?, updated_at = ?,"
+            " attempts = attempts + ? WHERE job_id = ?",
+            (state, error, time.time(), 1 if bump_attempts else 0, job_id))
+
+
+def queue_remove(job_id: str) -> None:
+    with get_db() as conn:
+        conn.execute("DELETE FROM job_queue WHERE job_id = ?", (job_id,))

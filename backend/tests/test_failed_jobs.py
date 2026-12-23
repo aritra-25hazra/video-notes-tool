@@ -64,7 +64,7 @@ def test_a_saved_job_is_not_discarded(make_user, make_job, cleanups):
     d = settings.jobs_dir / job_id
     d.mkdir(parents=True)
     (d / "source.mp4").write_bytes(b"video")
-    asyncio.run(main._discard_failed_job(job_id))
+    asyncio.run(main._on_job_failed(job_id, "boom"))
     assert (d / "source.mp4").exists() and db.get_job(job_id)
     assert cleanups == []
 
@@ -73,7 +73,7 @@ def test_discard_never_raises(monkeypatch):
     def broken(job_id):
         raise RuntimeError("database is locked")
     monkeypatch.setattr(db, "get_job_owner", broken)
-    asyncio.run(main._discard_failed_job("abc123"))  # logged, not raised
+    asyncio.run(main._on_job_failed("abc123", "boom"))  # logged, not raised
 
 
 def test_sweep_removes_only_old_orphans(make_user, make_job, tmp_path):

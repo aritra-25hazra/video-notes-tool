@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Convert long videos into organized notes, timestamps, action items, analytics, quiz, subtitles and more with AI. Supports YouTube, lectures, and meetings.">
     <title>VideoNotes AI — Smart Video Summarizer</title>
-    <link rel="stylesheet" href="/static/index.css?v=5">
+    <link rel="stylesheet" href="/static/index.css?v=6">
     <link rel="stylesheet" href="/static/features.css?v=1">
     <link rel="stylesheet" href="/static/auth.css?v=1">
     <link rel="stylesheet" href="/static/notes-editor.css?v=1">
@@ -251,11 +251,14 @@
                 <div class="stage-chip" data-stage="indexing_rag"><span class="dot"></span>Search Index</div>
                 <div class="stage-chip" data-stage="analyzing"><span class="dot"></span>Analytics</div>
             </div>
+            <div class="progress-actions">
+                <button type="button" class="job-action danger" id="cancel-job">Cancel</button>
+            </div>
         </section>
 
         <!-- ─── Error ──────────────────────────────────── -->
         <div id="error-section" class="hidden">
-            <div class="error-message"><span>⚠️</span><span id="error-text"></span></div>
+            <div class="error-message"><span>⚠️</span><span id="error-text"></span><button type="button" class="job-action hidden" id="retry-job">↻ Try again</button></div>
         </div>
 
         <!-- ─── Summary Dashboard Cards ────────────────── -->
@@ -422,8 +425,8 @@
 
     </div>
 
-    <script src="/static/auth.js?v=2"></script>
-    <script src="/static/app.js?v=13"></script>
+    <script src="/static/auth.js?v=3"></script>
+    <script src="/static/app.js?v=14"></script>
     <script src="/static/features.js?v=2"></script>
     <script src="/static/notes-editor.js?v=1"></script>
     <script src="/static/tasks.js?v=1"></script>

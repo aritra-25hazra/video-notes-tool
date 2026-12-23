@@ -62,7 +62,7 @@ document.addEventListener('DOMContentLoaded', () => {
     $('#processing-section').classList.remove('hidden');
     // Wait for the session check so a signed-out visit shows the sign-in
     // screen instead of a "failed to load" error behind it.
-    Promise.resolve(window.VNAuth?.ready).then(loadResults);
+    Promise.resolve(window.VNAuth?.ready).then(openExistingJob);
   }
 });
 
@@ -308,6 +308,67 @@ async function toggleRecording() {
 // ─── Process Button ──────────────────────────────────────
 function setupProcessButton() {
   $('#process-btn').addEventListener('click', startProcessing);
+  $('#cancel-job')?.addEventListener('click', cancelJob);
+  $('#retry-job')?.addEventListener('click', retryJob);
+}
+
+// A job in the URL may still be waiting or processing (a reload, or a link
+// from History): follow its progress instead of asking for results too early.
+async function openExistingJob() {
+  try {
+    const res = await fetch(`/api/status-poll/${state.jobId}`);
+    if (res.ok) {
+      const status = await res.json();
+      if (status.stage === 'failed') { showFailure(status); return; }
+      if (status.stage !== 'completed') { startPolling(); return; }
+    }
+  } catch (e) { /* not in the queue: a saved video */ }
+  loadResults();
+}
+
+async function jobRequest(action) {
+  const res = await fetch(`/api/jobs/${state.jobId}/${action}`, { method: 'POST' });
+  if (res.ok) return res;
+  let detail = '';
+  try { detail = (await res.json()).detail; } catch (e) { /* not JSON */ }
+  const err = new Error(typeof detail === 'string' && detail ? detail : `Request failed (${res.status})`);
+  err.status = res.status;
+  throw err;
+}
+
+async function cancelJob() {
+  if (!state.jobId || !confirm('Cancel this video? What was uploaded or processed so far is deleted.')) return;
+  const btn = $('#cancel-job');
+  btn.disabled = true;
+  try {
+    await jobRequest('cancel').catch(err => { if (err.status !== 404) throw err; });
+    clearInterval(state.pollInterval);
+    state.jobId = null;
+    ['processing-section', 'error-section'].forEach(hideSection);
+    $('#input-section').classList.remove('hidden');
+    resetButton();
+    history.replaceState(null, '', location.pathname);
+    toast('Cancelled. Nothing was kept.', 'info');
+  } catch (err) {
+    toast(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function retryJob() {
+  const btn = $('#retry-job');
+  btn.disabled = true;
+  try {
+    await jobRequest('retry');
+    hideSection('error-section');
+    $('#process-btn').disabled = true;
+    startPolling();
+  } catch (err) {
+    toast(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function startProcessing() {
@@ -348,6 +409,7 @@ async function startProcessing() {
     }
     const data = await res.json();
     state.jobId = data.job_id;
+    history.replaceState(null, '', `${location.pathname}?job=${encodeURIComponent(data.job_id)}`); // a reload keeps following it
     startPolling();
   } catch (err) {
     showError(err.message);
@@ -363,6 +425,7 @@ function resetButton() {
 
 // ─── Polling ─────────────────────────────────────────────
 function startPolling() {
+  showSection('processing-section');
   if (state.pollInterval) clearInterval(state.pollInterval);
   state.pollInterval = setInterval(pollStatus, 1500);
   pollStatus();
@@ -371,10 +434,11 @@ function startPolling() {
 async function pollStatus() {
   try {
     const res = await fetch(`/api/status-poll/${state.jobId}`);
+    if (res.status === 404) { clearInterval(state.pollInterval); showError('This video was cancelled.'); resetButton(); return; }
     const status = await res.json();
     updateProgress(status);
     if (status.stage === 'completed') { clearInterval(state.pollInterval); await loadResults(); resetButton(); toast('Video processed successfully!', 'success'); }
-    else if (status.stage === 'failed') { clearInterval(state.pollInterval); showError(status.message || 'Processing failed'); resetButton(); toast('Processing failed', 'error'); }
+    else if (status.stage === 'failed') { clearInterval(state.pollInterval); showFailure(status); resetButton(); toast('Processing failed', 'error'); }
   } catch (_) {}
 }
 
@@ -1017,7 +1081,8 @@ function setupKeyboardShortcuts() {
 // ─── Helpers ──────────────────────────────────────────────
 function showSection(id) { $(`#${id}`)?.classList.remove('hidden'); }
 function hideSection(id) { $(`#${id}`)?.classList.add('hidden'); }
-function showError(msg) { $('#error-text').textContent = msg; showSection('error-section'); hideSection('processing-section'); }
+function showError(msg) { $('#error-text').textContent = msg; $('#retry-job')?.classList.add('hidden'); showSection('error-section'); hideSection('processing-section'); }
+function showFailure(status) { showError(status.message || 'Processing failed'); $('#retry-job')?.classList.toggle('hidden', !status.can_retry); }
 function formatTime(s) { return `${Math.floor(s/60)}:${Math.floor(s%60).toString().padStart(2,'0')}`; }
 function escapeHtml(str) { const d = document.createElement('div'); d.textContent = str || ''; return d.innerHTML; }
 // Links written by the AI are untrusted (a video's transcript can steer it):

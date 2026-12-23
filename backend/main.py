@@ -234,7 +234,12 @@ async def startup_event():
             auth_service.claim_orphans_for_admin()
         except Exception as e:
             logger.error(f"Could not assign ownerless jobs to the admin: {e}")
+    try:
+        await _resume_queue()
+    except Exception as e:
+        logger.error(f"Could not resume the processing queue: {e}")
     asyncio.get_event_loop().run_in_executor(None, _sweep_orphan_job_dirs)
+    asyncio.create_task(_expire_failed_jobs_loop())
     if settings.retention_days:
         logger.warning(f"RETENTION_DAYS={settings.retention_days}: jobs older than that are deleted daily")
         asyncio.create_task(_retention_engine_loop(settings.retention_days))
@@ -274,13 +279,15 @@ async def _delete_job_everywhere(job_id: str) -> None:
     if task is not None and not task.done():
         task.cancel()  # a deleted job must not finish and save itself again
 
+    db.queue_remove(job_id)
     await _purge_job_data(job_id)
     logger.info(f"[{job_id}] Job deleted everywhere")
 
 
-async def _purge_job_data(job_id: str) -> None:
+async def _purge_job_data(job_id: str, keep: frozenset = frozenset()) -> None:
     """Everything of a job outside the in-memory store: database rows, study
-    cards, chat and search indexes, and its directory on disk."""
+    cards, chat and search indexes, and its directory on disk (but for the
+    files named in ``keep``)."""
     from services import srs_service, global_search_service
 
     if not _SAFE_JOB_ID.match(job_id or ""):
@@ -295,21 +302,188 @@ async def _purge_job_data(job_id: str) -> None:
 
     job_dir = settings.jobs_dir / job_id
     if job_dir.exists() and job_dir.resolve().parent == settings.jobs_dir.resolve():
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(None, lambda: shutil.rmtree(job_dir, ignore_errors=True))
+        def remove():
+            if not keep:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                return
+            for entry in job_dir.iterdir():
+                if entry.name in keep and entry.is_file() and not entry.is_symlink():
+                    continue
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    entry.unlink()
+        await asyncio.get_event_loop().run_in_executor(None, remove)
 
 
-async def _discard_failed_job(job_id: str) -> None:
-    """A failed job is never saved, so nothing can reach its upload, audio or
-    partial indexes again: remove them. The in-memory entry stays, so the
-    page can still show the error."""
+# ─── Processing queue ─────────────────────────────────────────────
+# Every video goes through db.job_queue, so a restart resumes what was waiting
+# or running. At most MAX_CONCURRENT_JOBS run at once; status and results
+# stay in `jobs` (memory) as before.
+FAILED_KEEP_S = 86400  # a failed job keeps its upload this long, for "Try again"
+MAX_RESUMES = 3        # server restarts in the middle of one job before giving up
+_job_slots = None      # (event loop, semaphore): made on first use, per loop
+
+
+def _slots() -> asyncio.Semaphore:
+    global _job_slots
+    loop = asyncio.get_event_loop()
+    if _job_slots is None or _job_slots[0] is not loop:
+        _job_slots = (loop, asyncio.Semaphore(settings.max_concurrent_jobs))
+    return _job_slots[1]
+
+
+def _kept_files(row: Optional[dict]) -> frozenset:
+    """Files a failed job keeps so it can run again: its upload or live transcript."""
+    if not row:
+        return frozenset()
+    if row.get("live_title") is not None:
+        return frozenset({"pretranscript.json"})
+    name = row.get("upload_name") or ""
+    return frozenset({name}) if name and Path(name).name == name else frozenset()
+
+
+def _job_source(row: dict) -> Optional[dict]:
+    """What the pipeline needs to run a queued job, or None when it is gone."""
+    job_dir = settings.jobs_dir / row["job_id"]
+    if row.get("live_title") is not None:
+        try:
+            return {"pretranscript": json.loads((job_dir / "pretranscript.json").read_text()),
+                    "live_title": row["live_title"]}
+        except (OSError, ValueError):
+            return None
+    if row.get("upload_name"):
+        name = row["upload_name"]
+        path = job_dir / name
+        return {"upload_path": path} if Path(name).name == name and path.is_file() else None
+    return {"url": row["url"]} if row.get("url") else None
+
+
+def _remember(job_id: str, user_id: Optional[int], language: str, note_style: str,
+              url: Optional[str], label: str) -> dict:
+    jobs[job_id] = {"status": None, "result": None, "error": None, "language": language,
+                    "note_style": note_style, "url": url, "user_id": user_id,
+                    "label": label, "queued_at": time.time()}
+    return jobs[job_id]
+
+
+def _enqueue(job_id: str, user_id: Optional[int], language: str, note_style: str, label: str,
+             url: Optional[str] = None, upload_name: Optional[str] = None,
+             live_title: Optional[str] = None) -> None:
+    db.queue_add(job_id, user_id, language, note_style, label[:200],
+                 url=url, upload_name=upload_name, live_title=live_title)
+    _remember(job_id, user_id, language, note_style, url, label[:200])
+    update_job(job_id, ProcessingStage.QUEUED)
+    _schedule(job_id)
+
+
+def _schedule(job_id: str) -> None:
+    jobs[job_id]["task"] = asyncio.create_task(_run_job(job_id))
+
+
+async def _run_job(job_id: str) -> None:
+    """Wait for a free slot, then run the pipeline for one queued job."""
+    async with _slots():
+        row = db.queue_get(job_id)
+        if row is None or job_id not in jobs:
+            return  # cancelled while it waited
+        source = _job_source(row)
+        if source is None:
+            await _on_job_failed(job_id, "The uploaded file is gone. Upload the video again.")
+            return
+        db.queue_set(job_id, "running")
+        job_dir = settings.jobs_dir / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        await _process_pipeline(
+            job_id, source.get("url"), source.get("upload_path"), Language.coerce(row["language"]),
+            job_dir, row["note_style"], pretranscript=source.get("pretranscript"),
+            live_title=source.get("live_title"))
+
+
+def _can_retry(job_id: str) -> bool:
+    row = db.queue_get(job_id)
+    return bool(row and row["state"] == "failed" and _job_source(row) is not None)
+
+
+async def _on_job_failed(job_id: str, error: str) -> None:
+    """Show the error and delete what the attempt produced. A queued job keeps
+    its upload (or live transcript) for a day so it can be tried again; the
+    rest, partial audio and indexes included, goes now."""
+    if job_id in jobs:
+        jobs[job_id]["error"] = error
+        update_job(job_id, ProcessingStage.FAILED, error)
     try:
         if db.get_job_owner(job_id)[0]:
             return  # it was saved after all; deleting is the user's call
-        await _purge_job_data(job_id)
+        row = db.queue_get(job_id)
+        await _purge_job_data(job_id, keep=_kept_files(row))
+        if row:
+            db.queue_set(job_id, "failed", error[:500])
         logger.info(f"[{job_id}] Removed the files of the failed job")
     except Exception as e:
         logger.warning(f"[{job_id}] Could not clean up after the failed job: {e}")
+
+
+async def _resume_queue() -> None:
+    """At startup: put back in line what was waiting or running when the
+    server stopped, and show failures that can still be retried."""
+    for row in db.queue_all():
+        job_id = row["job_id"]
+        if not _SAFE_JOB_ID.match(job_id or ""):
+            db.queue_remove(job_id)
+            continue
+        if job_id in jobs:
+            continue
+        _remember(job_id, row["user_id"], row["language"], row["note_style"], row["url"], row["label"] or "")
+        jobs[job_id]["queued_at"] = row["created_at"]
+        if row["state"] == "failed":
+            jobs[job_id]["error"] = row["error"] or "Processing failed."
+            update_job(job_id, ProcessingStage.FAILED, jobs[job_id]["error"])
+            continue
+        interrupted = row["state"] == "running"
+        if interrupted and row["attempts"] + 1 >= MAX_RESUMES:
+            db.queue_set(job_id, "running", bump_attempts=True)
+            await _on_job_failed(job_id, f"The server stopped {MAX_RESUMES} times while processing "
+                                         "this video, so it was not started again.")
+            continue
+        db.queue_set(job_id, "queued", bump_attempts=interrupted)
+        update_job(job_id, ProcessingStage.QUEUED, "(resumed after a server restart)")
+        _schedule(job_id)
+        logger.info(f"[{job_id}] Back in the queue after a restart")
+
+
+async def _expire_failed_jobs() -> int:
+    """Delete failed jobs (and the uploads they kept) after FAILED_KEEP_S."""
+    expired = [r["job_id"] for r in db.queue_all()
+               if r["state"] == "failed" and time.time() - r["updated_at"] > FAILED_KEEP_S]
+    for job_id in expired:
+        try:
+            await _delete_job_everywhere(job_id)
+        except Exception as e:
+            logger.warning(f"[{job_id}] Could not remove the expired failed job: {e}")
+    return len(expired)
+
+
+async def _expire_failed_jobs_loop():
+    while True:
+        try:
+            await _expire_failed_jobs()
+        except Exception as e:
+            logger.error(f"Failed-job expiry error: {e}")
+        await asyncio.sleep(3600)
+
+
+def _jobs_ahead(job_id: str) -> int:
+    """Videos that go before a waiting one: those running and those queued earlier."""
+    mine = jobs.get(job_id, {}).get("queued_at", 0)
+    ahead = 0
+    for other_id, mem in list(jobs.items()):
+        stage = (mem.get("status") or {}).get("stage")
+        if other_id == job_id or stage in (None, ProcessingStage.COMPLETED.value, ProcessingStage.FAILED.value):
+            continue
+        if stage != ProcessingStage.QUEUED.value or mem.get("queued_at", 0) < mine:
+            ahead += 1
+    return ahead
 
 
 ORPHAN_MIN_AGE_S = 3600  # leave anything touched in the last hour alone
@@ -326,7 +500,7 @@ def _sweep_orphan_job_dirs(min_age_s: float = ORPHAN_MIN_AGE_S) -> tuple:
     root = settings.jobs_dir
     if not root.is_dir():
         return 0, 0
-    saved = set(db.get_user_job_ids(None))  # every owner
+    saved = set(db.get_user_job_ids(None)) | {r["job_id"] for r in db.queue_all()}  # every owner
     now = time.time()
     removed, freed = 0, 0
     for d in root.iterdir():
@@ -398,21 +572,9 @@ async def process_video(
             raise
 
     lang = Language.coerce(language)
-
-    jobs[job_id] = {
-        "status": None,
-        "result": None,
-        "error": None,
-        "language": lang.value,
-        "note_style": note_style,
-        "url": url,
-        "user_id": owner_of(user),
-    }
-    update_job(job_id, ProcessingStage.QUEUED)
-
-    # Start background processing
-    jobs[job_id]["task"] = asyncio.create_task(_process_pipeline(job_id, url, upload_path, lang, job_dir, note_style))
-
+    label = url or " ".join(Path(file.filename or "").name.split()) or "Uploaded video"
+    _enqueue(job_id, owner_of(user), lang.value, note_style, label, url=url,
+             upload_name=upload_path.name if upload_path else None)
     return {"job_id": job_id, "message": "Processing started"}
 
 
@@ -460,7 +622,9 @@ async def get_status_sse(job_id: str):
     async def event_generator():
         last_stage = None
         while True:
-            status = jobs[job_id].get("status", {})
+            if job_id not in jobs:  # cancelled
+                break
+            status = _status_of(job_id)
             current_stage = status.get("stage")
 
             if current_stage != last_stage:
@@ -478,12 +642,70 @@ async def get_status_sse(job_id: str):
     return EventSourceResponse(event_generator())
 
 
+def _status_of(job_id: str) -> dict:
+    status = dict(jobs[job_id].get("status") or {})
+    stage = status.get("stage")
+    if stage == ProcessingStage.QUEUED.value:
+        ahead = _jobs_ahead(job_id)
+        if ahead:
+            status["message"] = f"Waiting in line: {ahead} video{'s' if ahead > 1 else ''} ahead of this one."
+    elif stage == ProcessingStage.FAILED.value:
+        status["can_retry"] = _can_retry(job_id)
+    return status
+
+
 @app.get("/api/status-poll/{job_id}", dependencies=JobAccess)
 async def get_status_poll(job_id: str):
     """Polling endpoint for status (fallback for SSE issues)."""
     if job_id not in jobs:
         raise HTTPException(404, "Job not found")
-    return jobs[job_id].get("status", {})
+    return _status_of(job_id)
+
+
+@app.get("/api/queue")
+async def my_queue(user: dict = Depends(current_user)):
+    """The caller's videos that are waiting, processing or failed."""
+    items = []
+    for job_id, mem in list(jobs.items()):
+        if not security.may_access(user, mem.get("user_id")):
+            continue
+        status = _status_of(job_id) if mem.get("status") else {}
+        if status.get("stage") in (None, ProcessingStage.COMPLETED.value):
+            continue
+        items.append({"job_id": job_id, "label": mem.get("label") or "Video", "stage": status["stage"],
+                      "progress": status.get("progress", 0), "message": status.get("message", ""),
+                      "error": mem.get("error"), "can_retry": status.get("can_retry", False),
+                      "queued_at": mem.get("queued_at", 0)})
+    items.sort(key=lambda i: i["queued_at"])
+    return {"jobs": items, "max_concurrent": settings.max_concurrent_jobs}
+
+
+@app.post("/api/jobs/{job_id}/cancel", dependencies=JobAccess)
+async def cancel_job(job_id: str):
+    """Stop a waiting or running video (or drop a failed one) and delete its files."""
+    if db.get_job_owner(job_id)[0]:
+        raise HTTPException(409, "This video has finished processing. Delete it from History instead.")
+    if job_id not in jobs and not db.queue_get(job_id):
+        raise HTTPException(404, "Job not found")
+    await _delete_job_everywhere(job_id)
+    return {"cancelled": True}
+
+
+@app.post("/api/jobs/{job_id}/retry", dependencies=JobAccess)
+async def retry_job(job_id: str):
+    """Run a failed video again, from its kept upload or its URL."""
+    row = db.queue_get(job_id)
+    if not row or row["state"] != "failed":
+        raise HTTPException(409, "Only a video that failed can be tried again.")
+    if _job_source(row) is None:
+        raise HTTPException(409, "The uploaded file is no longer kept. Upload the video again.")
+    db.queue_set(job_id, "queued")
+    mem = jobs.get(job_id) or _remember(job_id, row["user_id"], row["language"], row["note_style"],
+                                        row["url"], row["label"] or "")
+    mem.update(error=None, result=None, queued_at=time.time())
+    update_job(job_id, ProcessingStage.QUEUED, "(trying again)")
+    _schedule(job_id)
+    return {"job_id": job_id, "queued": True}
 
 
 @app.get("/api/results/{job_id}", dependencies=JobAccess)
@@ -733,14 +955,13 @@ async def _process_pipeline(
             user_id=jobs[job_id].get("user_id"),
         )
 
+        db.queue_remove(job_id)
         update_job(job_id, ProcessingStage.COMPLETED)
         logger.info(f"[{job_id}] Pipeline complete: {video_title}")
 
     except Exception as e:
         logger.error(f"[{job_id}] Pipeline failed: {e}", exc_info=True)
-        jobs[job_id]["error"] = str(e)
-        update_job(job_id, ProcessingStage.FAILED, str(e))
-        await _discard_failed_job(job_id)
+        await _on_job_failed(job_id, str(e))
 
 
 def _build_markdown_export(result: dict, annotations: Optional[list] = None,
@@ -1090,7 +1311,8 @@ async def _erase_user_data(user: dict) -> dict:
     from services import srs_service, live_service
 
     uid = owner_of(user)
-    job_ids = sorted(set(db.get_user_job_ids(uid)) | set(_memory_jobs(user)))
+    queued = [r["job_id"] for r in db.queue_all() if security.may_access(user, r["user_id"])]
+    job_ids = sorted(set(db.get_user_job_ids(uid)) | set(_memory_jobs(user)) | set(queued))
     cards = srs_service.count_user_cards(uid)  # before: deleting a video drops its cards
     failed = 0
     for job_id in job_ids:
@@ -1958,19 +2180,12 @@ async def process_playlist(urls: str = Form(...), language: str = Form("en"),
 
     lang = Language.coerce(language)
     started = []
+    if not all(isinstance(item, str) and item.strip() for item in url_list):
+        raise HTTPException(400, "Every entry in `urls` must be a video URL")
     for item in url_list:
         job_id = str(uuid.uuid4())[:8]
-        job_dir = settings.jobs_dir / job_id
-        job_dir.mkdir(parents=True, exist_ok=True)
-        jobs[job_id] = {
-            "status": None, "result": None, "error": None,
-            "language": lang.value, "note_style": note_style, "url": item,
-            "user_id": owner_of(user),
-        }
-        update_job(job_id, ProcessingStage.QUEUED)
-        jobs[job_id]["task"] = asyncio.create_task(
-            _process_pipeline(job_id, item, None, lang, job_dir, note_style)
-        )
+        (settings.jobs_dir / job_id).mkdir(parents=True, exist_ok=True)
+        _enqueue(job_id, owner_of(user), lang.value, note_style, item.strip(), url=item.strip())
         started.append({"job_id": job_id, "url": item})
 
     return {"count": len(started), "jobs": started}
@@ -2125,21 +2340,15 @@ async def finalize_live(session_id: str, language: str = Form("en"),
             pretranscript = json.loads(transcript_path.read_text())
         else:
             pretranscript = {"text": text, "segments": data.get("segments", [])}
+        # On disk, so the queue can run (or rerun) it after a restart.
+        (job_dir / "pretranscript.json").write_text(json.dumps(pretranscript, ensure_ascii=False))
     except BaseException:
         shutil.rmtree(job_dir, ignore_errors=True)  # no job will ever own it
         raise
 
     lang = Language.coerce(language)
-    jobs[job_id] = {
-        "status": None, "result": None, "error": None,
-        "language": lang.value, "note_style": note_style, "url": "",
-        "user_id": owner_of(user),
-    }
-    update_job(job_id, ProcessingStage.QUEUED)
-    jobs[job_id]["task"] = asyncio.create_task(_process_pipeline(
-        job_id, None, None, lang, job_dir, note_style,
-        pretranscript=pretranscript, live_title=title,
-    ))
+    _enqueue(job_id, owner_of(user), lang.value, note_style, title or "Live Recording",
+             live_title=title or "Live Recording")
 
     live_service.close_session(session_id)
     _live_owners.pop(session_id, None)

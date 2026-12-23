@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>History — VideoNotes AI</title>
   <meta name="description" content="Browse all your past processed videos.">
-  <link rel="stylesheet" href="/static/index.css?v=5">
+  <link rel="stylesheet" href="/static/index.css?v=6">
+  <link rel="stylesheet" href="/static/queue.css?v=1">
   <link rel="stylesheet" href="/static/auth.css?v=1">
   <link rel="stylesheet" href="/static/tasks.css?v=1">
   <link rel="stylesheet" href="/static/exam.css?v=1">
   <link rel="stylesheet" href="/static/privacy.css?v=1">
-  <script src="/static/auth.js?v=2"></script>
+  <script src="/static/auth.js?v=3"></script>
+  <script src="/static/queue.js?v=1"></script>
   <script src="/static/tasks.js?v=1"></script>
   <script src="/static/exam.js?v=1"></script>
   <script src="/static/privacy.js?v=1"></script>
@@ -51,6 +53,7 @@
       </div>
     </div>
 
+    <section class="mytasks hidden" id="queue-panel" aria-label="In progress" aria-live="polite"></section>
     <section class="mytasks" id="mytasks" aria-label="My tasks"></section>
     <section class="mytasks hidden" id="weak-topics" aria-label="Weak topics"></section>
 
