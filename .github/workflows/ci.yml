@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 is what the app runs on: the Docker image and the local venv.
+        include:
+          - python-version: "3.11"
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Install dependencies
+        run: |
+          # CPU-only torch first, as in the Dockerfile, so whisper does not pull CUDA.
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r backend/requirements-dev.txt
+      - name: Run tests
+        working-directory: backend
+        run: python -m pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Syntax-check browser scripts
+        run: for f in frontend/*.js extension/*.js; do node --check "$f" || exit 1; done

@@ -49,28 +49,55 @@ def _call_ollama(prompt: str) -> str:
 
 
 def _call_gemini(prompt: str) -> str:
-    """Fallback: call Gemini API with retry."""
+    """Fallback: call Gemini API with multi-model fallback and smart retry."""
     from google import genai
+    import re
 
     if not settings.gemini_api_key or settings.gemini_api_key == "your_gemini_api_key_here":
         raise RuntimeError("No Gemini API key configured")
 
     client = genai.Client(api_key=settings.gemini_api_key)
 
-    for attempt in range(MAX_RETRIES):
-        try:
-            response = client.models.generate_content(
-                model="gemini-2.0-flash",
-                contents=prompt,
-            )
-            return response.text
-        except Exception as e:
-            if "429" in str(e) and attempt < MAX_RETRIES - 1:
-                delay = 15 * (2 ** attempt)
-                logger.warning(f"Gemini rate limited, waiting {delay}s...")
-                time.sleep(delay)
-            else:
-                raise
+    # Model fallback chain — verified against the live API (models that actually exist)
+    model_chain = [
+        "gemini-2.0-flash-lite",    # Primary fallback: separate quota from gemini-2.0-flash
+        "gemini-flash-lite-latest", # Alias: another separate quota pool
+        "gemini-2.5-flash",         # Next gen: higher quota limits
+        "gemini-flash-latest",      # Generic latest flash alias
+        "gemini-2.0-flash",         # Last resort: original (may be exhausted)
+    ]
+
+    last_error = None
+    for model_name in model_chain:
+        for attempt in range(MAX_RETRIES):
+            try:
+                logger.info(f"Trying Gemini model: {model_name} (attempt {attempt + 1})")
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                )
+                return response.text
+            except Exception as e:
+                err_str = str(e)
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                    # Try to parse retryDelay from the error response
+                    retry_delay_match = re.search(r"'retryDelay':\s*'(\d+(?:\.\d+)?)s'", err_str)
+                    if retry_delay_match:
+                        delay = float(retry_delay_match.group(1)) + 2
+                    else:
+                        delay = BASE_DELAY * (2 ** attempt)
+
+                    if attempt < MAX_RETRIES - 1:
+                        logger.warning(f"Gemini model {model_name} rate limited (429), retrying in {delay:.0f}s...")
+                        time.sleep(delay)
+                    else:
+                        logger.warning(f"Gemini model {model_name} quota exhausted, trying next model...")
+                        last_error = e
+                        break  # Try next model in chain
+                else:
+                    raise  # Non-quota error — re-raise immediately
+
+    raise RuntimeError(f"All Gemini models exhausted their quota. Last error: {last_error}")
 
 
 def _call_llm(prompt: str) -> str:
@@ -92,8 +119,10 @@ async def generate_all(transcript: str, timestamped_transcript: str, language: s
     import asyncio
 
     lang_instruction = ""
-    if language == "hi":
-        lang_instruction = "Generate ALL output in Hindi (Devanagari script). "
+    if language and language != "en":
+        import languages as _langs
+        lang_instruction = "Generate ALL output in %s. %s " % (
+            _langs.get_name(language), _langs.instruction(language))
 
     prompt = f"""{lang_instruction}You are an expert video analyst and note-taker. Analyze the following video transcript and produce THREE outputs in a single response.
 
@@ -189,13 +218,20 @@ def _clean_json(text: str) -> str:
 
 
 async def translate_content(content: dict, target_language: str = "hi") -> dict:
-    """Translate notes to Hindi."""
+    """Translate notes into any supported language (no-op for English)."""
     import asyncio
+    import languages as _langs
 
-    if target_language != "hi":
+    if not target_language or target_language == "en":
+        return content
+    if not _langs.is_supported(target_language):
+        logger.warning("Unsupported translation target %r — leaving content as-is", target_language)
         return content
 
-    prompt = f"""Translate the following content to Hindi (Devanagari script). Maintain ALL formatting, structure, and markdown.
+    target_name = _langs.get_name(target_language)
+    prompt = f"""Translate the following content to {target_name}. {_langs.instruction(target_language)}
+Maintain ALL formatting, structure, and markdown exactly as it appears.
+Do not translate code blocks, variable names, or technical identifiers — leave those in the original.
 
 {content.get('notes', '')}
 
@@ -216,19 +252,23 @@ async def answer_question(question: str, context: str, language: str = "en") -> 
     import asyncio
 
     lang_instruction = ""
-    if language == "hi":
-        lang_instruction = "Respond in Hindi (Devanagari script). "
+    if language and language != "en":
+        import languages as _langs
+        lang_instruction = "Respond in %s. %s " % (
+            _langs.get_name(language), _langs.instruction(language))
 
     prompt = f"""{lang_instruction}You are a helpful assistant that answers questions about a video based on its transcript.
 
-Use ONLY the following transcript context to answer the question. If the answer is not in the context, say so.
+Use ONLY the following transcript excerpts to answer the question. If the answer is not in the excerpts, say so.
 
-Context from transcript:
+Each excerpt is labeled with the timestamp where it starts in the video. When your answer uses information from an excerpt, cite that moment inline using its timestamp in square brackets, e.g. "The speaker introduces gradient descent [12:34] and later..." — use ONLY timestamps that appear in the excerpt labels, and cite the most relevant one or two moments.
+
+Transcript excerpts:
 {context}
 
 Question: {question}
 
-Provide a clear, concise answer:"""
+Provide a clear, concise answer with inline [MM:SS] citations:"""
 
     loop = asyncio.get_event_loop()
     result = await loop.run_in_executor(None, _call_llm, prompt)

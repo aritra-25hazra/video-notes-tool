@@ -1,6 +1,7 @@
 fastapi[standard]
 uvicorn[standard]
 python-multipart
+torch --index-url https://download.pytorch.org/whl/cpu
 openai-whisper
 yt-dlp
 pydub
@@ -14,3 +15,6 @@ aiofiles
 imageio
 imageio-ffmpeg
 youtube-transcript-api
+edge-tts
+cryptography
+httpx

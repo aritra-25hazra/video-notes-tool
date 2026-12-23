@@ -1,72 +1,96 @@
 """Export and integration service.
 
-Provides export to various formats and integration stubs for
-Google Drive, Notion, Slack, and email.
+Provides the PDF HTML and the follow-up email draft. Notion, Google Docs,
+email and Slack build on doc_export.py (see notion_service.py, mailer.py and
+slack_service.py).
 """
+import html as _html
 import json
 import logging
-import smtplib
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
+
+from services import doc_export
 
 logger = logging.getLogger(__name__)
 
 
+def _e(value) -> str:
+    """Escape any value for HTML text or a quoted attribute."""
+    return _html.escape("" if value is None else str(value), quote=True)
+
+
+def _token(value, allowed: tuple, default: str) -> str:
+    """A value used in a class name: only known words get through."""
+    value = str(value or "").lower()
+    return value if value in allowed else default
+
+
+def _dicts(value) -> list:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
 def export_to_pdf_html(result: dict) -> str:
-    """Generate rich HTML for PDF export via html2pdf.js on the client side."""
-    notes = result.get("notes", "No notes.")
-    timestamps = result.get("timestamps", [])
-    actions = result.get("actions", [])
-    title = result.get("title", "Video Notes")
-    duration = result.get("duration", "N/A")
-    words = result.get("word_count", "N/A")
-    language = result.get("language", "en")
-    content = result.get("content_analysis", {})
-    analytics = result.get("analytics", {})
-    chapters = content.get("chapters", [])
-    concepts = content.get("concepts", [])
-    auto_tags = content.get("auto_tags", [])
+    """Rich HTML for the PDF export (html2pdf.js on the client side).
+
+    Every value comes from the model or the user (notes are editable), and
+    the page puts this HTML into its own document, so all of it is escaped.
+    """
+    notes = result.get("notes") or ""
+    timestamps = _dicts(result.get("timestamps"))
+    actions = _dicts(result.get("actions"))
+    title = _e(result.get("title") or "Video Notes")
+    duration = _e(result.get("duration") or "N/A")
+    words = _e(result.get("word_count") or "N/A")
+    language = _e(str(result.get("language") or "en").upper())
+    content = result.get("content_analysis") if isinstance(result.get("content_analysis"), dict) else {}
+    analytics = result.get("analytics") if isinstance(result.get("analytics"), dict) else {}
+    chapters = _dicts(content.get("chapters"))
+    concepts = _dicts(content.get("concepts"))
+    auto_tags = content.get("auto_tags") if isinstance(content.get("auto_tags"), list) else []
+    levels = ("high", "medium", "low")
 
     ts_rows = "".join(
-        f'<tr><td class="ts-time">{t.get("time","")}</td>'
-        f'<td>{t.get("summary","")}</td>'
-        f'<td class="imp imp-{t.get("importance","medium")}">{t.get("importance","medium")}</td></tr>'
+        f'<tr><td class="ts-time">{_e(t.get("time",""))}</td>'
+        f'<td>{_e(t.get("summary",""))}</td>'
+        f'<td class="imp imp-{_token(t.get("importance"), levels, "medium")}">{_e(t.get("importance") or "medium")}</td></tr>'
         for t in timestamps
     )
 
     action_items = "".join(
-        f'<div class="action-item"><span class="action-cat {a.get("category","todo")}">{a.get("category","todo").upper()}</span>'
-        f' {a.get("task","")} <span class="priority">[{a.get("priority","medium")}]</span></div>'
+        f'<div class="action-item"><span class="action-cat">{_e(str(a.get("category") or "todo").upper())}</span>'
+        f' {_e(a.get("task",""))} <span class="priority">[{_e(a.get("priority") or "medium")}]</span></div>'
         for a in actions
     )
 
     chapter_rows = "".join(
-        f'<tr><td style="color:#6366f1;font-weight:700">{ch.get("chapter_number","")}</td>'
-        f'<td><strong>{ch.get("title","")}</strong></td>'
-        f'<td>{ch.get("start_time","")} — {ch.get("end_time","")}</td></tr>'
+        f'<tr><td style="color:#6366f1;font-weight:700">{_e(ch.get("chapter_number",""))}</td>'
+        f'<td><strong>{_e(ch.get("title",""))}</strong></td>'
+        f'<td>{_e(ch.get("start_time",""))} — {_e(ch.get("end_time",""))}</td></tr>'
         for ch in chapters
     )
 
-    tags_html = " ".join(f'<span class="tag">#{t}</span>' for t in auto_tags[:12])
+    tags_html = " ".join(f'<span class="tag">#{_e(t)}</span>' for t in auto_tags[:12])
 
     # Analytics summary
     analytics_html = ""
-    eff = analytics.get("meeting_effectiveness", {})
+    def section(key):
+        value = analytics.get(key)
+        return value if isinstance(value, dict) else {}
+    eff = section("meeting_effectiveness")
     if eff:
-        analytics_html += f'<p><strong>Meeting Score:</strong> {eff.get("score","N/A")}/100 (Grade: <strong>{eff.get("grade","N/A")}</strong>)</p>'
-    pace = analytics.get("speaking_pace", {})
+        analytics_html += f'<p><strong>Meeting Score:</strong> {_e(eff.get("score","N/A"))}/100 (Grade: <strong>{_e(eff.get("grade","N/A"))}</strong>)</p>'
+    pace = section("speaking_pace")
     if pace:
-        analytics_html += f'<p><strong>Speaking Pace:</strong> {pace.get("average_wpm","N/A")} WPM — {pace.get("pace_label","")}</p>'
-    fillers = analytics.get("filler_words", {})
+        analytics_html += f'<p><strong>Speaking Pace:</strong> {_e(pace.get("average_wpm","N/A"))} WPM — {_e(pace.get("pace_label",""))}</p>'
+    fillers = section("filler_words")
     if fillers:
-        analytics_html += f'<p><strong>Filler Words:</strong> {fillers.get("total_fillers",0)} total ({fillers.get("filler_rate",0)}/min) — {fillers.get("filler_rate_label","")}</p>'
-    diff = analytics.get("difficulty", {})
+        analytics_html += f'<p><strong>Filler Words:</strong> {_e(fillers.get("total_fillers",0))} total ({_e(fillers.get("filler_rate",0))}/min) — {_e(fillers.get("filler_rate_label",""))}</p>'
+    diff = section("difficulty")
     if diff:
-        analytics_html += f'<p><strong>Difficulty Level:</strong> {diff.get("level","N/A")} ({diff.get("score","N/A")}/10)</p>'
+        analytics_html += f'<p><strong>Difficulty Level:</strong> {_e(diff.get("level","N/A"))} ({_e(diff.get("score","N/A"))}/10)</p>'
 
     concept_list = "".join(
         f'<span style="display:inline-block;margin:3px;background:#f1f5f9;border-radius:12px;padding:3px 10px;font-size:12px;color:#475569">'
-        f'{c.get("concept","")} <span style="color:#94a3b8">({c.get("count",1)}×)</span></span>'
+        f'{_e(c.get("concept",""))} <span style="color:#94a3b8">({_e(c.get("count",1))}×)</span></span>'
         for c in concepts[:15]
     )
 
@@ -117,13 +141,13 @@ def export_to_pdf_html(result: dict) -> str:
   <div class="meta">
     <span>⏱️ {duration}</span>
     <span>📝 {words} words</span>
-    <span>🌐 {language.upper()}</span>
+    <span>🌐 {language}</span>
   </div>
 </div>
 {f'<div class="tags">{tags_html}</div>' if tags_html else ''}
 <div class="content">
   <h2>📝 Notes</h2>
-  <div>{notes.replace(chr(10), "<br>") if notes else "<p>No notes generated.</p>"}</div>
+  <div>{doc_export.blocks_html(doc_export.parse_markdown(notes)) if notes.strip() else "<p>No notes generated.</p>"}</div>
 
   {f'''<h2>⏱️ Key Timestamps ({len(timestamps)})</h2>
   <table><tr><th>Time</th><th>Description</th><th>Importance</th></tr>{ts_rows}</table>''' if timestamps else ''}
@@ -143,114 +167,43 @@ def export_to_pdf_html(result: dict) -> str:
 
 
 
-async def send_email_summary(to_email: str, result: dict,
-                              smtp_host: str = None, smtp_port: int = 587,
-                              smtp_user: str = None, smtp_pass: str = None) -> bool:
-    """Send processed notes as a formatted email.
+def _email_line(item: dict) -> str:
+    details = []
+    if item.get("assignee"):
+        details.append(f"Owner: {item['assignee']}")
+    if item.get("due_date"):
+        details.append(f"Due: {item['due_date']}")
+    details.append(f"Priority: {item.get('priority', 'medium')}")
+    return f"  • {item['task']} ({', '.join(details)})"
 
-    Returns True on success, False on failure.
+
+def generate_follow_up_email(result: dict, tasks: list = None) -> str:
+    """Generate a follow-up email draft from action items.
+
+    ``tasks`` are the user's tracked tasks; when given they replace the AI's
+    action items, so owners, due dates and finished work show up.
     """
-    if not smtp_host or not smtp_user:
-        logger.warning("Email not configured (no SMTP settings)")
-        return False
-
-    try:
-        msg = MIMEMultipart("alternative")
-        msg["Subject"] = f"📄 VideoNotes: {result.get('title', 'Video Notes')}"
-        msg["From"] = smtp_user
-        msg["To"] = to_email
-
-        html_content = export_to_pdf_html(result)
-        msg.attach(MIMEText(html_content, "html"))
-
-        with smtplib.SMTP(smtp_host, smtp_port) as server:
-            server.starttls()
-            server.login(smtp_user, smtp_pass)
-            server.send_message(msg)
-
-        logger.info(f"Email sent to {to_email}")
-        return True
-    except Exception as e:
-        logger.error(f"Email send failed: {e}")
-        return False
-
-
-async def send_slack_webhook(webhook_url: str, result: dict) -> bool:
-    """Send summary to Slack via incoming webhook.
-
-    Returns True on success, False on failure.
-    """
-    import requests
-
-    try:
-        title = result.get("title", "Video Notes")
-        duration = result.get("duration", "N/A")
-        action_count = len(result.get("actions", []))
-        notes_preview = (result.get("notes", "")[:500] + "...") if result.get("notes") else "No notes."
-
-        payload = {
-            "blocks": [
-                {"type": "header", "text": {"type": "plain_text", "text": f"🎬 {title}"}},
-                {"type": "section", "text": {"type": "mrkdwn", "text": f"*Duration:* {duration} | *Actions:* {action_count}"}},
-                {"type": "divider"},
-                {"type": "section", "text": {"type": "mrkdwn", "text": f"*Notes Preview:*\n{notes_preview}"}},
-            ]
-        }
-
-        resp = requests.post(webhook_url, json=payload, timeout=10)
-        logger.info(f"Slack webhook sent: {resp.status_code}")
-        return resp.status_code == 200
-    except Exception as e:
-        logger.error(f"Slack webhook failed: {e}")
-        return False
-
-
-def generate_google_drive_stub() -> dict:
-    """Stub for Google Drive integration — returns setup instructions."""
-    return {
-        "status": "not_configured",
-        "message": "Google Drive integration requires OAuth2 setup.",
-        "setup_steps": [
-            "1. Create a Google Cloud project",
-            "2. Enable Google Drive API",
-            "3. Create OAuth2 credentials",
-            "4. Set CLIENT_ID and CLIENT_SECRET in .env",
-        ]
-    }
-
-
-def generate_notion_stub() -> dict:
-    """Stub for Notion integration — returns setup instructions."""
-    return {
-        "status": "not_configured",
-        "message": "Notion integration requires API key.",
-        "setup_steps": [
-            "1. Go to notion.so/my-integrations",
-            "2. Create a new integration",
-            "3. Copy the Internal Integration Token",
-            "4. Set NOTION_API_KEY in .env",
-        ]
-    }
-
-
-def generate_follow_up_email(result: dict) -> str:
-    """Generate a follow-up email draft from action items."""
-    actions = result.get("actions", [])
     title = result.get("title", "Meeting")
+    if tasks is None:
+        actions = [a for a in result.get("actions", []) if isinstance(a, dict) and a.get("task")]
+    else:
+        actions = [{"task": t["text"], "priority": t.get("priority"), "category": t.get("category"),
+                    "assignee": t.get("assignee"), "due_date": t.get("due_date"),
+                    "done": t.get("status") == "done"} for t in tasks]
 
     if not actions:
         return f"Subject: Follow-up: {title}\n\nHi team,\n\nNo specific action items were identified. Please review the attached notes.\n\nBest regards"
 
-    todo_items = "\n".join(
-        f"  • {a['task']} (Priority: {a.get('priority', 'medium')})"
-        for a in actions if a.get("category") in ("todo", "follow-up")
-    )
+    is_task = [a for a in actions if a.get("category") in ("todo", "follow-up")]
+    todo_items = "\n".join(_email_line(a) for a in is_task if not a.get("done"))
+    done_items = "\n".join(f"  • {a['task']}" for a in is_task if a.get("done"))
 
     decisions = "\n".join(
         f"  • {a['task']}"
         for a in actions if a.get("category") == "decision"
     )
 
+    done_section = f"\n\n✅ Already Done:\n{done_items}" if done_items else ""
     email = f"""Subject: Follow-up: {title}
 
 Hi team,
@@ -258,7 +211,7 @@ Hi team,
 Here's a summary of action items from our recent session:
 
 📋 Tasks & Follow-ups:
-{todo_items or "  No specific tasks identified."}
+{todo_items or "  No open tasks."}{done_section}
 
 📌 Decisions Made:
 {decisions or "  No specific decisions recorded."}

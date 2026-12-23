@@ -1,0 +1,72 @@
+/* VideoNotes AI — Privacy & data modal (app and History pages). Uses index.css tokens. */
+
+.pv-card { max-width: 540px; max-height: calc(100vh - 2 * var(--space-lg)); overflow-y: auto; }
+.pv-body { display: flex; flex-direction: column; gap: var(--space-md); }
+.pv-body p { margin: 0; }
+.pv-muted { color: var(--text-secondary); font-size: 0.9rem; line-height: 1.55; }
+.pv-small { color: var(--text-muted); font-size: 0.8rem; line-height: 1.5; }
+
+.pv-stats {
+  list-style: none; margin: 0; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px;
+}
+.pv-stats li {
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.pv-stats strong { font-size: 1.25rem; font-family: 'Outfit', 'Inter', sans-serif; color: var(--text-primary); }
+.pv-stats span { font-size: 0.8rem; color: var(--text-muted); }
+.pv-stats li.zero strong { color: var(--text-muted); }
+
+.pv-danger {
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 16px; border-radius: var(--radius-md);
+  border: 1px solid rgba(248,113,113,0.45); background: rgba(248,113,113,0.06);
+}
+.pv-danger h4 { margin: 0; font-size: 1rem; color: var(--text-primary); }
+
+.pv-check { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.pv-check input { margin-top: 3px; width: 16px; height: 16px; accent-color: #dc2626; flex: none; }
+.pv-check span { display: flex; flex-direction: column; gap: 2px; color: var(--text-primary); font-size: 0.92rem; }
+.pv-check.disabled { cursor: not-allowed; opacity: 0.65; }
+
+.pv-field { display: flex; flex-direction: column; gap: 6px; }
+.pv-field label { font-size: 0.85rem; color: var(--text-muted); }
+.pv-field input {
+  width: 100%; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--bg-glass); color: var(--text-primary); font: inherit; font-size: 0.95rem;
+}
+.pv-field input:focus { outline: none; border-color: var(--border-active); }
+
+.pv-delete {
+  padding: 12px 20px; border: none; border-radius: var(--radius-full); cursor: pointer;
+  background: #dc2626; color: #fff; font: inherit; font-weight: 600; font-size: 0.95rem;
+  transition: background 0.2s, opacity 0.2s;
+}
+.pv-delete:hover:not(:disabled) { background: #b91c1c; }
+.pv-delete:focus-visible { outline: 2px solid #fca5a5; outline-offset: 2px; }
+.pv-delete:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.pv-alert {
+  padding: 10px 14px; border-radius: var(--radius-md); font-size: 0.88rem; line-height: 1.5;
+  border: 1px solid rgba(248,113,113,0.45); background: rgba(248,113,113,0.1); color: var(--text-primary);
+}
+.pv-body > .process-btn { justify-content: center; }
+.pv-done {
+  padding: 14px 16px; border-radius: var(--radius-md); line-height: 1.5;
+  border: 1px solid rgba(52,211,153,0.45); background: rgba(52,211,153,0.1); color: var(--text-primary);
+}
+
+.pv-working { display: flex; align-items: center; gap: 12px; color: var(--text-secondary); }
+.pv-spinner {
+  width: 18px; height: 18px; flex: none; border-radius: 50%;
+  border: 2px solid var(--border); border-top-color: var(--text-primary); animation: spin 0.8s linear infinite;
+}
+
+/* History page entry point */
+.pv-footer { display: flex; justify-content: center; padding: var(--space-2xl) 0 var(--space-lg); }
+.pv-footer button {
+  background: none; border: 1px solid var(--border); border-radius: var(--radius-full);
+  color: var(--text-secondary); padding: 8px 18px; font: inherit; font-size: 0.85rem; cursor: pointer;
+}
+.pv-footer button:hover { color: var(--text-primary); border-color: var(--border-active); }

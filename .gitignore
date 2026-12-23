@@ -1,6 +1,7 @@
 # Environments
 .env
 .venv/
+backend/venv/
 __pycache__/
 *.pyc
 
@@ -25,3 +26,6 @@ backend/videonotes.db*
 *.m4a
 *.png
 *.docx
+
+# Extension icons are source, not generated media
+!extension/icons/*.png

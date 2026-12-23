@@ -1,7 +1,10 @@
-.env
-.venv/
-__pycache__/
-*.pyc
+# A pattern without **/ only matches at the top of the build context.
+**/.env
+**/.venv/
+backend/venv/
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
 .git/
 .vscode/
 
@@ -15,4 +18,4 @@ backend/videonotes.db-wal
 backend/videonotes.db-shm
 
 # OS files
-.DS_Store
+**/.DS_Store

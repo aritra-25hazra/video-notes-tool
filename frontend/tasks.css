@@ -1,0 +1,107 @@
+/* VideoNotes AI — tasks (video Tasks tab + My tasks on History). Uses index.css tokens. */
+
+/* ─── Toolbar: filters, exports, add box ─────────────────── */
+.tasks-toolbar { display: flex; flex-direction: column; gap: var(--space-md); margin-bottom: var(--space-md); }
+.tasks-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); flex-wrap: wrap; }
+.tasks-bar .notes-actions { display: flex; gap: var(--space-sm); flex-wrap: wrap; }
+.tasks-bar .toolbar-btn { border: 1px solid var(--border); text-decoration: none; font-size: 0.85rem; padding: 8px 14px; }
+.tasks-bar .toolbar-btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+
+.task-filters { display: flex; gap: 4px; flex-wrap: wrap; padding: 3px; border: 1px solid var(--border); border-radius: var(--radius-full); background: var(--bg-glass); }
+.task-filter {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: none; border-radius: var(--radius-full);
+  background: transparent; color: var(--text-secondary); font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer;
+}
+.task-filter:hover { color: var(--text-primary); }
+.task-filter.active { background: var(--text-primary); color: var(--bg-primary); }
+.task-filter .count { font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; opacity: 0.7; }
+
+.task-add { display: flex; gap: var(--space-sm); }
+.task-add .toolbar-btn { border: 1px solid var(--text-primary); }
+
+/* ─── Inputs shared by every row ─────────────────────────── */
+.task-field {
+  font: inherit; font-size: 0.8rem; color: var(--text-primary); background: transparent;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px 8px; outline: none;
+  min-height: 28px;
+}
+.task-field:hover { border-color: var(--border-active); }
+.task-field:focus { border-color: var(--border-active); box-shadow: 0 0 0 3px rgba(99,102,241,0.25); }
+.task-field option { background: var(--bg-secondary); color: var(--text-primary); }
+.task-add-input { flex: 1; min-width: 0; font-size: 0.92rem; padding: 10px 14px; border-radius: var(--radius-md); background: var(--bg-glass); }
+.task-text-input { width: 100%; font-size: 0.95rem; padding: 6px 10px; }
+
+/* ─── A task row (extends .action-item from index.css) ────── */
+/* index.css fades every .action-item in; rows here are redrawn on each
+   edit, so only a fresh list (.task-enter) gets that entrance. */
+.task-row { align-items: flex-start; opacity: 1; transform: none; animation: none; }
+.task-row.task-enter { opacity: 0; transform: translateY(20px); animation: staggerFadeUp 0.7s var(--ease-spring) forwards; }
+button.action-checkbox { background: transparent; padding: 0; }
+.action-checkbox:focus-visible { outline: 2px solid var(--blob-1); outline-offset: 2px; }
+.task-details { flex: 1; min-width: 0; }
+.task-text { cursor: text; overflow-wrap: anywhere; }
+.task-row.is-done .task-meta { opacity: 0.6; }
+.task-meta { flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+.task-priority { text-transform: capitalize; padding: 3px 6px; }
+.task-priority.importance-high { color: #f87171; }
+.task-priority.importance-medium { color: #fbbf24; }
+.task-status.status-in_progress { color: #818cf8; border-color: rgba(129,140,248,0.5); }
+.task-status.status-done { color: #4ade80; border-color: rgba(74,222,128,0.45); }
+.task-assignee { width: 120px; }
+.task-assignee:placeholder-shown { border-style: dashed; }
+
+.task-due { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--text-muted); }
+.task-due-input { color-scheme: dark; padding: 3px 6px; }
+[data-theme="light"] .task-due-input { color-scheme: light; }
+.task-due.due-overdue .task-due-label { color: #f87171; font-weight: 700; }
+.task-due.due-overdue .task-due-input { border-color: rgba(248,113,113,0.6); color: #f87171; }
+.task-due.due-today .task-due-label { color: #fbbf24; font-weight: 700; }
+.task-due.due-today .task-due-input { border-color: rgba(251,191,36,0.6); }
+.task-due.due-soon .task-due-input { border-color: rgba(129,140,248,0.45); }
+
+.task-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; min-height: 28px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: transparent;
+  font: inherit; font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; color: var(--text-secondary);
+  text-decoration: none; white-space: nowrap;
+}
+.task-gcal, .task-video { font-family: inherit; }
+button.task-chip, a.task-chip { cursor: pointer; }
+button.task-chip:hover, a.task-chip:hover { color: var(--text-primary); border-color: var(--border-active); }
+.task-video { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+
+.task-tools { display: flex; gap: 4px; align-items: center; opacity: 0.55; transition: opacity 0.2s; }
+.task-row:hover .task-tools, .task-row:focus-within .task-tools { opacity: 1; }
+.task-tools .auth-link { font-size: 0.82rem; color: var(--text-secondary); }
+.task-tools .ann-delete { color: #f87171; }
+
+@media (max-width: 640px) {
+  .task-row { flex-wrap: wrap; padding: var(--space-md); }
+  .task-tools { width: 100%; justify-content: flex-end; opacity: 1; }
+  .task-assignee { width: 100%; }
+  .tasks-bar { flex-direction: column; align-items: stretch; }
+  .task-filters { justify-content: space-between; }
+}
+
+/* ─── My tasks (History page) ─────────────────────────────── */
+.mytasks {
+  margin-bottom: var(--space-2xl); padding: var(--space-lg);
+  border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-glass);
+}
+.mytasks-head { display: flex; align-items: center; gap: var(--space-md); flex-wrap: wrap; }
+.mytasks-title { font-family: 'Outfit', sans-serif; font-size: 1.25rem; margin: 0; }
+.mytasks-count { font-size: 0.85rem; color: var(--text-muted); }
+.mytasks-count.has-overdue { color: #f87171; }
+.mytasks-toggle { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--text-secondary); cursor: pointer; }
+.mytasks-body { max-height: 520px; overflow: auto; margin-top: var(--space-md); }
+.mytasks-body:empty { display: none; }
+.mytasks-empty { color: var(--text-muted); font-size: 0.9rem; margin: 0; }
+.mytasks-group + .mytasks-group { margin-top: var(--space-lg); }
+.mytasks-group-title {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 var(--space-sm);
+  font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted);
+}
+.mytasks-group-title .count { font-family: 'JetBrains Mono', monospace; }
+.group-overdue .mytasks-group-title { color: #f87171; }
+.group-today .mytasks-group-title { color: #fbbf24; }

@@ -5,7 +5,7 @@ services:
     build: .
     container_name: videonotes-app
     ports:
-      - "8500:8500"
+      - "8500:7860"
     volumes:
       # Creates a persistent volume for the docker container to store jobs, SQLite DB, and ChromaDB internally
       - videonotes_data:/app/data

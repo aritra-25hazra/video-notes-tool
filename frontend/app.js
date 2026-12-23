@@ -19,6 +19,13 @@ const state = {
   recordChunks: [],
   recordTimer: null,
   recordSeconds: 0,
+  videoId: null,
+  player: null,
+  chatBusy: false,
+  voiceRecorder: null,
+  voiceChunks: [],
+  voiceRecording: false,
+  maxUploadMb: 500, // the server's default until /api/limits answers
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -32,14 +39,21 @@ document.addEventListener('DOMContentLoaded', () => {
   setupNoteStyleSelector();
   setupFileUpload();
   setupProcessButton();
+  setupNotify();
   setupResultTabs();
   setupChat();
   setupExport();
   setupToolbar();
   setupRecording();
   setupKeyboardShortcuts();
+  // A share link is a read-only view for someone who may have no account.
+  if (window.VNAuth?.isSharePage) {
+    loadSharedResults(window.VNAuth.shareToken);
+    return;
+  }
   checkOnboarding();
-  
+  loadLimits();
+
   // Load existing job from URL if present
   const params = new URLSearchParams(window.location.search);
   const existingJob = params.get('job');
@@ -47,9 +61,33 @@ document.addEventListener('DOMContentLoaded', () => {
     state.jobId = existingJob;
     $('#input-section').classList.add('hidden');
     $('#processing-section').classList.remove('hidden');
-    loadResults();
+    // Wait for the session check so a signed-out visit shows the sign-in
+    // screen instead of a "failed to load" error behind it.
+    Promise.resolve(window.VNAuth?.ready).then(openExistingJob);
   }
 });
+
+// ─── Shared (read-only) view ─────────────────────────────
+// state.jobId stays null here on purpose: the quotes, mind map, slides and
+// tone loaders all bail out without it, and they need an account anyway.
+async function loadSharedResults(token) {
+  $('#input-section')?.classList.add('hidden');
+  try {
+    const res = await fetch(`/api/share/${encodeURIComponent(token)}/result`);
+    if (!res.ok) throw new Error('not found');
+    const data = await res.json();
+    state.results = data;
+    renderResults(data);
+    ['summary-section', 'results-section'].forEach(showSection);
+    ['mynotes', 'quotes', 'mindmap', 'slides', 'emotion'].forEach((t) => $(`#rtab-${t}`)?.classList.add('hidden'));
+    const banner = document.createElement('div');
+    banner.className = 'share-banner';
+    banner.innerHTML = 'You are viewing shared notes (read-only). <a href="/app">Make your own with VideoNotes AI →</a>';
+    $('#app-nav')?.after(banner);
+  } catch (err) {
+    showError('This share link is invalid or has been removed.');
+  }
+}
 
 // ─── Toast System ────────────────────────────────────────
 function toast(msg, type = 'info', duration = 4000) {
@@ -58,7 +96,9 @@ function toast(msg, type = 'info', duration = 4000) {
   if (!container) return;
   const el = document.createElement('div');
   el.className = `toast toast-${type}`;
-  el.innerHTML = `<span class="toast-icon">${icons[type]}</span><span class="toast-msg">${msg}</span><button class="toast-close" onclick="this.parentElement.remove()">✕</button>`;
+  // Build with textContent so server/LLM error strings can't inject HTML
+  el.innerHTML = `<span class="toast-icon">${icons[type]}</span><span class="toast-msg"></span><button class="toast-close" onclick="this.parentElement.remove()">✕</button>`;
+  el.querySelector('.toast-msg').textContent = msg;
   container.appendChild(el);
   setTimeout(() => {
     el.classList.add('toast-out');
@@ -71,8 +111,8 @@ const TOUR_STEPS = [
   { icon: '🔗', title: 'Paste a YouTube URL', desc: 'Enter any YouTube video link in the URL field. You can also upload a local video file or even record live audio!' },
   { icon: '📝', title: 'Choose Note Style', desc: 'Select how you want your notes formatted — Standard, Meeting Recap, Academic, Executive Brief, or Key Insights.' },
   { icon: '⚡', title: 'Click Process Video', desc: 'Hit the Process button and watch the AI pipeline run — transcribing, generating notes, building the search index, and running analytics.' },
-  { icon: '📊', title: 'Explore the Results', desc: 'Switch between Notes, Timestamps, Actions, Quotes, Chapters, Analytics, and Concepts tabs to explore everything.' },
-  { icon: '🔗', title: 'Export & Share', desc: 'Export as PDF, Markdown, or Notion. Share a read-only link, email yourself the summary, or chat with the AI about any part of the video.' },
+  { icon: '📊', title: 'Explore the Results', desc: 'Switch between Notes, Timestamps, Tasks, Quotes, Chapters, Analytics, and Concepts tabs to explore everything.' },
+  { icon: '🔗', title: 'Export & Share', desc: 'Export as PDF, Markdown, Notion or Google Docs. Share a read-only link, email yourself the summary, or chat with the AI about any part of the video.' },
 ];
 let tourStep = 0;
 
@@ -167,6 +207,9 @@ function setupInputTabs() {
 
 // ─── Language Toggle ─────────────────────────────────────
 function setupLanguageToggle() {
+  // The 2-button toggle was replaced by #lang-select (see features.js).
+  // Bail out cleanly when the old buttons are absent.
+  if (!document.querySelector('.lang-btn')) return;
   $$('.lang-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       $$('.lang-btn').forEach(b => b.classList.remove('active'));
@@ -183,9 +226,46 @@ function setupFileUpload() {
   if (!dropZone || !fileInput) return;
   ['dragenter', 'dragover'].forEach(e => dropZone.addEventListener(e, ev => { ev.preventDefault(); dropZone.classList.add('dragover'); }));
   ['dragleave', 'drop'].forEach(e => dropZone.addEventListener(e, ev => { ev.preventDefault(); dropZone.classList.remove('dragover'); }));
-  dropZone.addEventListener('drop', ev => { const f = ev.dataTransfer.files; if (f.length) { fileInput.files = f; showFileName(f[0].name); } });
-  fileInput.addEventListener('change', () => { if (fileInput.files.length) showFileName(fileInput.files[0].name); });
-  function showFileName(name) { const el = $('#file-name'); el.textContent = `📎 ${name}`; el.classList.remove('hidden'); }
+  dropZone.addEventListener('drop', ev => { const f = ev.dataTransfer.files; if (f.length) { fileInput.files = f; showPicked(f[0]); } });
+  fileInput.addEventListener('change', () => { if (fileInput.files.length) showPicked(fileInput.files[0]); });
+  function showPicked(file) {
+    const el = $('#file-name');
+    const big = uploadTooBig(file.size);
+    el.textContent = `📎 ${file.name} · ${sizeLabel(file.size)}${big ? ` — over the ${state.maxUploadMb} MB limit` : ''}`;
+    el.classList.toggle('too-big', big);
+    el.classList.remove('hidden');
+    if (big) toast(uploadLimitMessage(file.name, file.size), 'error');
+  }
+}
+
+// ─── Upload limit ────────────────────────────────────────
+// Checked here so a too-large file fails at once instead of after uploading;
+// the server enforces the same limit.
+async function loadLimits() {
+  await Promise.resolve(window.VNAuth?.ready);
+  try {
+    const res = await fetch('/api/limits');
+    if (res.ok) {
+      const data = await res.json();
+      state.maxUploadMb = data.max_upload_mb || state.maxUploadMb;
+      state.emailEnabled = !!data.email;
+      $('#notify-email-open')?.classList.toggle('hidden', !state.emailEnabled || !$('#notify-email-set')?.classList.contains('hidden'));
+    }
+  } catch (e) { /* keep the default */ }
+  const hint = $('#upload-limit');
+  if (hint) hint.textContent = `MP4, MOV, MKV, MP3, WAV, M4A (max ${state.maxUploadMb} MB)`;
+}
+
+function uploadTooBig(bytes) { return bytes > state.maxUploadMb * 1024 * 1024; }
+
+function sizeLabel(bytes) {
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
+  return mb >= 10 ? `${Math.round(mb)} MB` : `${Math.max(mb, 0.1).toFixed(1)} MB`;
+}
+
+function uploadLimitMessage(name, bytes) {
+  return `${name} is ${sizeLabel(bytes)}. The upload limit is ${state.maxUploadMb} MB.`;
 }
 
 // ─── Live Recording ──────────────────────────────────────
@@ -234,6 +314,117 @@ async function toggleRecording() {
 // ─── Process Button ──────────────────────────────────────
 function setupProcessButton() {
   $('#process-btn').addEventListener('click', startProcessing);
+  $('#cancel-job')?.addEventListener('click', cancelJob);
+  $('#retry-job')?.addEventListener('click', retryJob);
+}
+
+// A job in the URL may still be waiting or processing (a reload, or a link
+// from History): follow its progress instead of asking for results too early.
+async function openExistingJob() {
+  try {
+    const res = await fetch(`/api/status-poll/${state.jobId}`);
+    if (res.ok) {
+      const status = await res.json();
+      if (status.stage === 'failed') { showFailure(status); return; }
+      if (status.stage !== 'completed') { startPolling(); return; }
+    }
+  } catch (e) { /* not in the queue: a saved video */ }
+  loadResults();
+}
+
+// ─── "Tell me when it's done" ─────────────────────────────
+const BASE_TITLE = document.title;
+
+function setupNotify() {
+  window.VNNotify?.bindToggle($('#notify-browser'));
+  $('#notify-email-open')?.addEventListener('click', () => {
+    $('#notify-email-open').classList.add('hidden');
+    $('#notify-email-form').classList.remove('hidden');
+    const input = $('#notify-email');
+    input.value = localStorage.getItem('vn_notify_email') || '';
+    input.focus();
+  });
+  $('#notify-email-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = $('#notify-email').value.trim();
+    const btn = e.target.querySelector('button');
+    btn.disabled = true;
+    try {
+      const fd = new FormData();
+      fd.append('email', email);
+      const res = await fetch(`/api/jobs/${state.jobId}/notify`, { method: 'POST', body: fd });
+      if (!res.ok) {
+        let detail = '';
+        try { detail = (await res.json()).detail; } catch (_) { /* not JSON */ }
+        throw new Error(typeof detail === 'string' && detail ? detail : `Could not save (${res.status})`);
+      }
+      localStorage.setItem('vn_notify_email', email);
+      showEmailNotice(true, email);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('#notify-email-undo')?.addEventListener('click', async () => {
+    await fetch(`/api/jobs/${state.jobId}/notify`, { method: 'DELETE' }).catch(() => {});
+    showEmailNotice(false);
+  });
+}
+
+function showEmailNotice(on, email) {
+  $('#notify-email-form')?.classList.add('hidden');
+  $('#notify-email-set')?.classList.toggle('hidden', !on);
+  $('#notify-email-open')?.classList.toggle('hidden', on || !state.emailEnabled);
+  if (on) $('#notify-email-text').textContent = `✉️ We'll email ${email || 'you'} when it's ready.`;
+}
+
+function jobEnded() { document.title = BASE_TITLE; }
+
+async function jobRequest(action) {
+  const res = await fetch(`/api/jobs/${state.jobId}/${action}`, { method: 'POST' });
+  if (res.ok) return res;
+  let detail = '';
+  try { detail = (await res.json()).detail; } catch (e) { /* not JSON */ }
+  const err = new Error(typeof detail === 'string' && detail ? detail : `Request failed (${res.status})`);
+  err.status = res.status;
+  throw err;
+}
+
+async function cancelJob() {
+  if (!state.jobId || !confirm('Cancel this video? What was uploaded or processed so far is deleted.')) return;
+  const btn = $('#cancel-job');
+  btn.disabled = true;
+  try {
+    await jobRequest('cancel').catch(err => { if (err.status !== 404) throw err; });
+    clearInterval(state.pollInterval);
+    jobEnded();
+    state.jobId = null;
+    ['processing-section', 'error-section'].forEach(hideSection);
+    $('#input-section').classList.remove('hidden');
+    resetButton();
+    history.replaceState(null, '', location.pathname);
+    toast('Cancelled. Nothing was kept.', 'info');
+  } catch (err) {
+    toast(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function retryJob() {
+  const btn = $('#retry-job');
+  btn.disabled = true;
+  try {
+    await jobRequest('retry');
+    hideSection('error-section');
+    $('#process-btn').disabled = true;
+    startPolling();
+  } catch (err) {
+    toast(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function startProcessing() {
@@ -249,24 +440,33 @@ async function startProcessing() {
   } else if (state.inputMode === 'upload') {
     const file = $('#file-input').files[0];
     if (!file) { toast('Please select a file', 'error'); return; }
+    if (uploadTooBig(file.size)) { toast(uploadLimitMessage(file.name, file.size), 'error'); return; }
     formData.append('file', file);
   } else if (state.inputMode === 'record') {
     if (!state.recordChunks.length) { toast('Please record something first', 'error'); return; }
     const blob = new Blob(state.recordChunks, { type: 'audio/webm' });
+    if (uploadTooBig(blob.size)) { toast(uploadLimitMessage('The recording', blob.size), 'error'); return; }
     formData.append('file', blob, 'recording.webm');
   }
 
   btn.disabled = true;
   $('#btn-text').textContent = 'Processing...';
   $('#btn-spinner').classList.remove('hidden');
+  showEmailNotice(false);
   showSection('processing-section');
   ['error-section', 'results-section', 'chat-section', 'summary-section', 'toolbar-section', 'quiz-section', 'coach-section', 'reading-section'].forEach(hideSection);
 
   try {
     const res = await fetch('/api/process', { method: 'POST', body: formData });
-    if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Processing failed'); }
+    if (!res.ok) {
+      let detail = '';
+      try { detail = (await res.json()).detail; } catch (e) { /* a proxy's HTML error page */ }
+      if (!detail && res.status === 413) detail = `That file is larger than the ${state.maxUploadMb} MB upload limit.`;
+      throw new Error(detail || `Processing failed (${res.status})`);
+    }
     const data = await res.json();
     state.jobId = data.job_id;
+    history.replaceState(null, '', `${location.pathname}?job=${encodeURIComponent(data.job_id)}`); // a reload keeps following it
     startPolling();
   } catch (err) {
     showError(err.message);
@@ -282,6 +482,7 @@ function resetButton() {
 
 // ─── Polling ─────────────────────────────────────────────
 function startPolling() {
+  showSection('processing-section');
   if (state.pollInterval) clearInterval(state.pollInterval);
   state.pollInterval = setInterval(pollStatus, 1500);
   pollStatus();
@@ -290,15 +491,28 @@ function startPolling() {
 async function pollStatus() {
   try {
     const res = await fetch(`/api/status-poll/${state.jobId}`);
+    if (res.status === 404) { clearInterval(state.pollInterval); jobEnded(); showError('This video was cancelled.'); resetButton(); return; }
     const status = await res.json();
     updateProgress(status);
-    if (status.stage === 'completed') { clearInterval(state.pollInterval); await loadResults(); resetButton(); toast('Video processed successfully!', 'success'); }
-    else if (status.stage === 'failed') { clearInterval(state.pollInterval); showError(status.message || 'Processing failed'); resetButton(); toast('Processing failed', 'error'); }
+    if (status.email_when_done && $('#notify-email-set')?.classList.contains('hidden')) {
+      showEmailNotice(true, localStorage.getItem('vn_notify_email')); // after a reload
+    }
+    if (status.stage === 'completed') {
+      clearInterval(state.pollInterval); jobEnded();
+      await loadResults(); resetButton(); toast('Video processed successfully!', 'success');
+      window.VNNotify?.show('Your notes are ready', state.results?.title || 'Open VideoNotes AI to read them.', state.jobId);
+    } else if (status.stage === 'failed') {
+      clearInterval(state.pollInterval); jobEnded();
+      showFailure(status); resetButton(); toast('Processing failed', 'error');
+      window.VNNotify?.show('Processing failed', status.message, state.jobId);
+    }
   } catch (_) {}
 }
 
 function updateProgress(status) {
   const pct = Math.max(0, status.progress || 0);
+  // Progress in the tab title, readable from any other tab.
+  document.title = `${status.stage === 'queued' ? '(waiting)' : `(${pct}%)`} ${BASE_TITLE}`;
   $('#progress-bar').style.width = pct + '%';
   $('#progress-percent').textContent = pct + '%';
   $('#progress-label').textContent = status.message || 'Processing...';
@@ -315,7 +529,10 @@ function updateProgress(status) {
 // ─── Load Results ─────────────────────────────────────────
 async function loadResults() {
   try {
-    const res = await fetch(`/api/results/${state.jobId}`);
+    // Fresh jobs live in memory; older jobs (after a restart) come from the DB
+    let res = await fetch(`/api/results/${state.jobId}`);
+    if (!res.ok) res = await fetch(`/api/history/${state.jobId}`);
+    if (!res.ok) throw new Error('not found');
     const data = await res.json();
     state.results = data;
     renderResults(data);
@@ -327,7 +544,8 @@ async function loadResults() {
 }
 
 function renderResults(data) {
-  $('#results-title').textContent = `📄 ${data.title || 'Results'}`;
+  setupVideoPlayer(data);
+  $('#results-title').textContent = data.title || 'Results';
   $('#meta-lang').textContent = data.language === 'hi' ? '🇮🇳 Hindi' : '🌐 English';
   $('#sum-duration').textContent = data.duration || '--:--';
   $('#sum-words').textContent = data.word_count ? data.word_count.toLocaleString() : '--';
@@ -348,6 +566,10 @@ function renderResults(data) {
   renderAnalytics(analytics);
   renderConcepts(content.concepts || []);
   loadQuotes();
+  if (typeof window.renderFeatureTabs === 'function') window.renderFeatureTabs(data);
+  if (window.NotesEditor) window.NotesEditor.onResults(data);
+  if (window.TasksPanel) window.TasksPanel.onResults(data);
+  if (window.ExamMode) window.ExamMode.onResults(data);
 }
 
 // ─── Render Functions ─────────────────────────────────────
@@ -361,13 +583,19 @@ function renderNotes(notes) {
 function renderTimestamps(timestamps) {
   const c = $('#timestamps-list');
   if (!timestamps.length) { c.innerHTML = '<div class="empty-state"><p>No timestamps found</p></div>'; return; }
-  c.innerHTML = timestamps.map(ts => `<div class="timestamp-item"><span class="timestamp-time">${ts.time || '--:--'}</span><span class="timestamp-text">${escapeHtml(ts.summary || '')}</span><span class="timestamp-importance importance-${ts.importance || 'medium'}">${ts.importance || 'medium'}</span></div>`).join('');
+  c.innerHTML = timestamps.map(ts => {
+    const secs = typeof ts.seconds === 'number' ? ts.seconds : parseTimeToSeconds(ts.time);
+    return `<div class="timestamp-item seekable" onclick="seekVideo(${secs ?? 'null'})" title="Play from ${ts.time || ''}"><span class="timestamp-time">▸ ${ts.time || '--:--'}</span><span class="timestamp-text">${escapeHtml(ts.summary || '')}</span><span class="timestamp-importance importance-${ts.importance || 'medium'}">${ts.importance || 'medium'}</span></div>`;
+  }).join('');
 }
 
 function renderActions(actions) {
   const c = $('#actions-list');
   if (!actions.length) { c.innerHTML = '<div class="empty-state"><p>No action items found</p></div>'; return; }
-  c.innerHTML = actions.map((a, i) => `<div class="action-item priority-${a.priority || 'medium'}"><div class="action-checkbox" data-idx="${i}" onclick="toggleAction(this)"></div><div class="action-details"><div class="action-task-text" id="action-text-${i}">${escapeHtml(a.task || '')}</div><div class="action-meta"><span class="action-tag">${a.category || 'todo'}</span><span class="timestamp-importance importance-${a.priority || 'medium'}">${a.priority || 'medium'}</span>${a.timestamp ? `<span class="timestamp-time" style="font-size:0.65rem">${a.timestamp}</span>` : ''}</div></div></div>`).join('');
+  // Read-only list (shared pages, and until tasks.js loads the real tasks).
+  // Every field is model output, so all of it is escaped or whitelisted.
+  const level = p => (['high', 'medium', 'low'].includes(p) ? p : 'medium');
+  c.innerHTML = actions.filter(a => a && typeof a === 'object').map((a, i) => `<div class="action-item priority-${level(a.priority)}"><div class="action-checkbox" data-idx="${i}" onclick="toggleAction(this)"></div><div class="action-details"><div class="action-task-text" id="action-text-${i}">${escapeHtml(String(a.task || ''))}</div><div class="action-meta"><span class="action-tag">${escapeHtml(String(a.category || 'todo'))}</span><span class="timestamp-importance importance-${level(a.priority)}">${level(a.priority)}</span>${a.timestamp ? `<span class="timestamp-time" style="font-size:0.65rem">${escapeHtml(String(a.timestamp))}</span>` : ''}</div></div></div>`).join('');
 }
 
 function toggleAction(el) { el.classList.toggle('checked'); const t = $(`#action-text-${el.dataset.idx}`); if (t) t.classList.toggle('completed'); }
@@ -375,7 +603,7 @@ function toggleAction(el) { el.classList.toggle('checked'); const t = $(`#action
 function renderChapters(chapters) {
   const c = $('#chapters-list');
   if (!chapters.length) { c.innerHTML = '<div class="empty-state"><p>No chapters detected</p></div>'; return; }
-  c.innerHTML = chapters.map(ch => `<div class="chapter-item"><div class="chapter-number">${ch.chapter_number}</div><div class="chapter-details"><div class="chapter-title">${escapeHtml(ch.title)}</div><div class="chapter-meta"><span>🕐 ${ch.start_time} — ${ch.end_time}</span><span>📝 ${ch.word_count} words</span><span>📊 ${ch.segment_count} segments</span></div></div></div>`).join('');
+  c.innerHTML = chapters.map(ch => `<div class="chapter-item seekable" onclick="seekVideo(${parseTimeToSeconds(ch.start_time) ?? 'null'})" title="Play from ${ch.start_time}"><div class="chapter-number">${ch.chapter_number}</div><div class="chapter-details"><div class="chapter-title">${escapeHtml(ch.title)}</div><div class="chapter-meta"><span>▸ ${ch.start_time} — ${ch.end_time}</span><span>${ch.word_count} words</span><span>${ch.segment_count} segments</span></div></div></div>`).join('');
 }
 
 function renderAnalytics(analytics) {
@@ -463,8 +691,8 @@ function setupToolbar() {
   $('#btn-pdf')?.addEventListener('click', exportPDF);
   $('#btn-share')?.addEventListener('click', openShareModal);
   $('#btn-email')?.addEventListener('click', () => openModal('email-modal'));
-  $('#btn-notion')?.addEventListener('click', openNotionModal);
-  $('#btn-tts')?.addEventListener('click', toggleTTS);
+  $('#email-input')?.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); sendEmail(); } });
+  $('#btn-recap')?.addEventListener('click', generateAudioRecap);
   $('#btn-srt')?.addEventListener('click', downloadSRT);
   $('#btn-quiz')?.addEventListener('click', loadQuiz);
   $('#btn-coach')?.addEventListener('click', loadCoach);
@@ -472,19 +700,33 @@ function setupToolbar() {
   $('#btn-followup')?.addEventListener('click', loadFollowUp);
   $('#btn-anki-export')?.addEventListener('click', exportAnki);
   $('#btn-anki-export2')?.addEventListener('click', exportAnki);
+  $('#btn-quiz-new')?.addEventListener('click', () => loadQuiz(true));
 }
 
 // ─── PDF Export (Fixed) ───────────────────────────────────
+// The export HTML is escaped on the server. It goes into this page's own
+// document, so scripts, event handlers and script URLs are stripped here too.
+function inertHtml(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html'); // inert: runs and loads nothing
+  doc.querySelectorAll('script, iframe, frame, object, embed, link, meta, base, form, svg, math').forEach(n => n.remove());
+  doc.querySelectorAll('*').forEach(n => {
+    for (const attr of [...n.attributes]) {
+      if (/^on/i.test(attr.name) || /^\s*(javascript|vbscript|data):/i.test(attr.value)) n.removeAttribute(attr.name);
+    }
+  });
+  return [...doc.head.querySelectorAll('style')].map(s => s.outerHTML).join('') + doc.body.innerHTML;
+}
+
 async function exportPDF() {
   if (!state.jobId) return;
   const btn = $('#btn-pdf');
-  btn.textContent = '⏳ Generating...';
+  btnLabel(btn, 'Generating...');
   try {
     const res = await fetch(`/api/export/pdf/${state.jobId}`);
     if (!res.ok) throw new Error('Export endpoint failed');
     const data = await res.json();
     const el = document.createElement('div');
-    el.innerHTML = data.html;
+    el.innerHTML = inertHtml(data.html);
     el.style.cssText = 'position:absolute;left:-9999px;top:-9999px;width:800px';
     document.body.appendChild(el);
 
@@ -513,12 +755,12 @@ async function exportPDF() {
       }
     }
     document.body.removeChild(el);
-    btn.textContent = '✅ Downloaded!';
+    btnLabel(btn, 'Downloaded!');
     toast('PDF exported successfully!', 'success');
   } catch (err) {
     toast('PDF export failed: ' + err.message, 'error');
   }
-  setTimeout(() => btn.textContent = '📄 PDF Export', 2000);
+  setTimeout(() => btnLabel(btn, 'PDF Export'), 2000);
 }
 
 // ─── Share Link ───────────────────────────────────────────
@@ -551,84 +793,85 @@ window.copyShareLink = copyShareLink;
 // ─── Email ────────────────────────────────────────────────
 async function sendEmail() {
   if (!state.jobId) return;
-  const email = $('#email-input').value.trim();
-  if (!email) { toast('Enter a valid email address', 'error'); return; }
+  const input = $('#email-input');
+  const btn = $('#email-send');
+  const email = input.value.trim();
+  if (!email || !input.checkValidity()) {
+    toast('Enter one valid email address', 'error');
+    input.focus();
+    return;
+  }
+  if (btn?.disabled) return; // already sending
+  const label = btn?.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
   try {
     const fd = new FormData();
     fd.append('to_email', email);
     const res = await fetch(`/api/export/email/${state.jobId}`, { method: 'POST', body: fd });
-    const data = await res.json();
-    if (data.sent) {
-      toast('Notes sent to ' + email, 'success');
-      closeModal('email-modal');
-    } else {
-      toast('Email not configured on server (SMTP settings missing)', 'info');
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* a proxy's HTML error page */ }
+    if (!res.ok || !data.sent) {
+      throw new Error(typeof data.detail === 'string' ? data.detail : `Email failed (${res.status})`);
     }
+    toast('Notes sent to ' + email, 'success');
+    closeModal('email-modal');
   } catch (err) {
-    toast('Email failed: ' + err.message, 'error');
+    toast(err.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
   }
 }
 window.sendEmail = sendEmail;
 
-// ─── Notion Export ────────────────────────────────────────
-function openNotionModal() {
-  if (!state.jobId) { toast('Process a video first', 'error'); return; }
-  // Restore saved credentials
-  const saved = JSON.parse(localStorage.getItem('vn_notion') || '{}');
-  if (saved.key) $('#notion-api-key').value = saved.key;
-  if (saved.db) $('#notion-db-id').value = saved.db;
-  openModal('notion-modal');
-}
+// ─── Audio Recap (neural TTS) ─────────────────────────────
+async function generateAudioRecap() {
+  if (!state.jobId) return;
+  const btn = $('#btn-recap');
+  const status = $('#recap-status');
+  const audio = $('#recap-audio');
+  const dl = $('#recap-download');
 
-async function exportToNotion() {
-  const key = $('#notion-api-key').value.trim();
-  const dbId = $('#notion-db-id').value.trim();
-  if (!key || !dbId) { toast('Enter both Notion API key and Database ID', 'error'); return; }
-  localStorage.setItem('vn_notion', JSON.stringify({ key, db: dbId }));
-  if (!state.results) { toast('No results to export', 'error'); return; }
+  showSection('recap-section');
+  $('#recap-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+  // Already generated for this job? Just play it.
+  if (audio.dataset.jobId === state.jobId && audio.src) { audio.play(); return; }
+
+  btn.disabled = true;
+  btnLabel(btn, 'Generating...');
+  status.textContent = 'Writing the recap script and synthesizing the voice — this takes a few seconds...';
+  audio.classList.add('hidden');
+  dl.classList.add('hidden');
+
   try {
-    const title = state.results.title || 'VideoNotes Export';
-    const notes = state.results.notes || '';
-    const body = {
-      parent: { database_id: dbId },
-      properties: { Name: { title: [{ text: { content: title } }] } },
-      children: [
-        { object: 'block', type: 'heading_1', heading_1: { rich_text: [{ text: { content: '📝 Notes' } }] } },
-        { object: 'block', type: 'paragraph', paragraph: { rich_text: [{ text: { content: notes.substring(0, 2000) } }] } },
-      ]
-    };
-    const res = await fetch('https://api.notion.com/v1/pages', {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json', 'Notion-Version': '2022-06-28' },
-      body: JSON.stringify(body)
-    });
-    if (res.ok) {
-      toast('Exported to Notion! ✨', 'success');
-      closeModal('notion-modal');
-    } else {
-      const err = await res.json();
-      toast('Notion error: ' + (err.message || 'Check your API key'), 'error');
-    }
+    const res = await fetch(`/api/podcast/${state.jobId}`, { method: 'POST' });
+    if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Recap generation failed'); }
+    const data = await res.json();
+    const src = `${data.audio_url}?t=${Date.now()}`;
+    audio.src = src;
+    audio.dataset.jobId = state.jobId;
+    audio.classList.remove('hidden');
+    dl.href = data.audio_url;
+    dl.classList.remove('hidden');
+    status.textContent = 'Your spoken recap is ready. Perfect for revising on the go.';
+    audio.play().catch(() => {});
+    toast('Audio recap ready!', 'success');
   } catch (err) {
-    toast('Notion export failed: ' + err.message, 'error');
+    status.textContent = 'Recap failed: ' + err.message;
+    toast('Audio recap failed — falling back to browser voice', 'error');
+    fallbackBrowserTTS();
   }
+  btn.disabled = false;
+  btnLabel(btn, 'Audio Recap');
 }
-window.exportToNotion = exportToNotion;
 
-// ─── TTS (Text-to-Speech) ─────────────────────────────────
-function toggleTTS() {
-  if (speechSynthesis.speaking) {
-    speechSynthesis.cancel();
-    $('#btn-tts').textContent = '🔊 Read Aloud';
-    return;
-  }
-  const text = state.results?.notes || '';
-  if (!text) { toast('No notes to read', 'info'); return; }
+function fallbackBrowserTTS() {
+  const text = (state.results?.notes || '').replace(HIGHLIGHT_RE, '$1');  // never read "==" aloud
+  if (!text || !window.speechSynthesis) return;
+  if (speechSynthesis.speaking) { speechSynthesis.cancel(); return; }
   const u = new SpeechSynthesisUtterance(text.substring(0, 5000));
   u.rate = 1; u.pitch = 1;
-  u.onend = () => { $('#btn-tts').textContent = '🔊 Read Aloud'; };
   speechSynthesis.speak(u);
-  $('#btn-tts').textContent = '⏹️ Stop Reading';
 }
 
 // ─── SRT Download ─────────────────────────────────────────
@@ -644,13 +887,18 @@ async function downloadSRT() {
 }
 
 // ─── Quiz ──────────────────────────────────────────────────
-async function loadQuiz() {
+// The server keeps one quiz per job; "New questions" asks for a fresh set.
+async function loadQuiz(regenerate) {
   if (!state.jobId) return;
+  const fresh = regenerate === true; // click handlers pass an Event: ignore it
   const btn = $('#btn-quiz');
-  btn.textContent = '⏳ Generating...';
+  btnLabel(btn, 'Generating...');
+  const newBtn = $('#btn-quiz-new');
+  if (newBtn) newBtn.disabled = true;
   try {
-    const res = await fetch(`/api/quiz/${state.jobId}`);
+    const res = await fetch(`/api/quiz/${state.jobId}${fresh ? '?regenerate=true' : ''}`);
     const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Quiz generation failed');
     showSection('quiz-section');
     let html = '';
     if (data.questions?.length) {
@@ -668,7 +916,8 @@ async function loadQuiz() {
     $('#quiz-content').innerHTML = html || '<div class="empty-state"><p>Could not generate quiz</p></div>';
     state._quizData = data;
   } catch (err) { toast('Quiz generation failed', 'error'); }
-  btn.textContent = '🧠 Quiz';
+  if (newBtn) newBtn.disabled = false;
+  btnLabel(btn, 'Quiz');
 }
 
 // ─── Anki Export ──────────────────────────────────────────
@@ -687,41 +936,44 @@ async function exportAnki() {
 async function loadCoach() {
   if (!state.jobId) return;
   const btn = $('#btn-coach');
-  btn.textContent = '⏳ Analyzing...';
+  btnLabel(btn, 'Analyzing...');
   try {
     const res = await fetch(`/api/coach/${state.jobId}`);
     const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     showSection('coach-section');
-    let html = `<div class="score-ring grade-${(data.grade||'c').toLowerCase()}" style="margin-bottom:var(--space-lg)">${data.grade}</div>`;
+    const grade = escapeHtml(String(data.grade || 'N/A'));
+    let html = `<div class="score-ring grade-${grade.toLowerCase().replace(/[^a-z]/g, '')}" style="margin-bottom:var(--space-lg)">${grade}</div>`;
     if (Array.isArray(data.tips)) {
       data.tips.forEach(t => {
         const tip = t.tip || t;
         const cat = t.category || 'general';
-        html += `<div class="analytics-card" style="margin-bottom:var(--space-sm)"><div class="analytics-stat"><span class="stat-label">${cat}</span><span class="stat-value">${escapeHtml(typeof tip === 'string' ? tip : JSON.stringify(tip))}</span></div></div>`;
+        html += `<div class="analytics-card" style="margin-bottom:var(--space-sm)"><div class="analytics-stat"><span class="stat-label">${escapeHtml(cat)}</span><span class="stat-value">${escapeHtml(typeof tip === 'string' ? tip : JSON.stringify(tip))}</span></div></div>`;
       });
     }
     $('#coach-content').innerHTML = html;
-  } catch (err) { toast('Coach failed: ' + err.message, 'error'); }
-  btn.textContent = '🎓 AI Coach';
+  } catch (err) { toast('AI Coach: ' + err.message, 'error'); }
+  btnLabel(btn, 'AI Coach');
 }
 
 // ─── Reading List ──────────────────────────────────────────
 async function loadReadingList() {
   if (!state.jobId) return;
   const btn = $('#btn-reading');
-  btn.textContent = '⏳ Loading...';
+  btnLabel(btn, 'Loading...');
   try {
     const res = await fetch(`/api/reading-list/${state.jobId}`);
     const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     showSection('reading-section');
     const list = data.reading_list || [];
     if (!list.length) {
       $('#reading-content').innerHTML = '<div class="empty-state"><p>No reading suggestions generated</p></div>';
     } else {
-      $('#reading-content').innerHTML = list.map(r => `<div class="analytics-card" style="margin-bottom:var(--space-sm)"><div class="analytics-card-header"><span class="icon">${r.type==='book'?'📕':r.type==='article'?'📰':r.type==='video'?'🎥':r.type==='course'?'🎓':'📄'}</span><h4>${escapeHtml(r.title)}</h4></div><div class="analytics-stat"><span class="stat-label">Author</span><span class="stat-value">${escapeHtml(r.author||'N/A')}</span></div><div class="analytics-stat"><span class="stat-label">Type</span><span class="stat-value">${r.type}</span></div>${r.relevance?`<div style="margin-top:var(--space-sm);font-size:0.8rem;color:var(--text-muted)">${escapeHtml(r.relevance)}</div>`:''}${r.url?`<a href="${r.url}" target="_blank" class="concept-link" style="display:block;margin-top:var(--space-sm)">🔗 View Resource →</a>`:''}</div>`).join('');
+      $('#reading-content').innerHTML = list.map(r => `<div class="analytics-card" style="margin-bottom:var(--space-sm)"><div class="analytics-card-header"><span class="icon">${r.type==='book'?'📕':r.type==='article'?'📰':r.type==='video'?'🎥':r.type==='course'?'🎓':'📄'}</span><h4>${escapeHtml(r.title)}</h4></div><div class="analytics-stat"><span class="stat-label">Author</span><span class="stat-value">${escapeHtml(r.author||'N/A')}</span></div><div class="analytics-stat"><span class="stat-label">Type</span><span class="stat-value">${escapeHtml(r.type || '')}</span></div>${r.relevance?`<div style="margin-top:var(--space-sm);font-size:0.8rem;color:var(--text-muted)">${escapeHtml(r.relevance)}</div>`:''}${safeHttpUrl(r.url)?`<a href="${escapeHtml(safeHttpUrl(r.url))}" target="_blank" rel="noopener noreferrer" class="concept-link" style="display:block;margin-top:var(--space-sm)">🔗 View Resource →</a>`:''}</div>`).join('');
     }
   } catch (err) { toast('Reading list failed', 'error'); }
-  btn.textContent = '📚 Reading';
+  btnLabel(btn, 'Reading');
 }
 
 // ─── Follow-up Email ──────────────────────────────────────
@@ -742,6 +994,7 @@ function setupChat() {
   if (!input || !sendBtn) return;
   sendBtn.addEventListener('click', sendChatMessage);
   input.addEventListener('keypress', e => { if (e.key === 'Enter') sendChatMessage(); });
+  $('#chat-mic-btn')?.addEventListener('click', toggleVoiceQuestion);
   $$('.chat-lang-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       $$('.chat-lang-btn').forEach(b => b.classList.remove('active'));
@@ -753,16 +1006,44 @@ function setupChat() {
 
 async function sendChatMessage() {
   const input = $('#chat-input'); const q = input.value.trim();
-  if (!q || !state.jobId) return;
+  if (!q || !state.jobId || state.chatBusy) return;
   input.value = '';
   appendChat('user', q);
+  setChatBusy(true);
+  const typing = showTypingIndicator();
   try {
     const res = await fetch(`/api/chat/${state.jobId}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q, language: state.chatLanguage }) });
-    if (!res.ok) { const err = await res.json(); throw new Error(JSON.stringify(err.detail || 'Chat request failed')); }
+    if (!res.ok) { const err = await res.json(); throw new Error(typeof err.detail === 'string' ? err.detail : 'Chat request failed'); }
     const data = await res.json();
-    appendChat('assistant', data.answer || 'No answer available');
-    if (data.sources?.length) { appendChat('assistant', `📍 Sources: ${data.sources.map(s=>`<span class="timestamp-time" style="font-size:0.65rem">${s.time_range}</span>`).join(' ')}`, true); }
-  } catch (err) { appendChat('assistant', '⚠️ Error: ' + err.message); }
+    typing.remove();
+    // Answer with clickable [MM:SS] citation chips that seek the player
+    appendChat('assistant', renderAnswerWithCitations(data.answer || 'No answer available'), true);
+    if (data.sources?.length) {
+      const chips = data.sources.map(s => {
+        const secs = typeof s.start === 'number' ? s.start : parseTimeToSeconds((s.time_range || '').split(' - ')[0]);
+        return `<button class="ts-chip" onclick="seekVideo(${secs ?? 'null'})" title="Play this part">▸ ${escapeHtml(s.time_range || '')}</button>`;
+      }).join(' ');
+      appendChat('assistant', `<span class="chat-sources-label">Sources</span> ${chips}`, true);
+    }
+  } catch (err) {
+    typing.remove();
+    appendChat('assistant', '⚠️ ' + err.message);
+  }
+  setChatBusy(false);
+}
+
+function setChatBusy(busy) {
+  state.chatBusy = busy;
+  const btn = $('#chat-send-btn');
+  if (btn) { btn.disabled = busy; btn.classList.toggle('busy', busy); }
+}
+
+function showTypingIndicator() {
+  const c = $('#chat-messages'); const b = document.createElement('div');
+  b.className = 'chat-bubble assistant typing-bubble';
+  b.innerHTML = '<span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span>';
+  c.appendChild(b); c.scrollTop = c.scrollHeight;
+  return b;
 }
 
 function appendChat(role, text, isHtml = false) {
@@ -770,6 +1051,56 @@ function appendChat(role, text, isHtml = false) {
   b.className = `chat-bubble ${role}`;
   if (isHtml) b.innerHTML = text; else b.textContent = text;
   c.appendChild(b); c.scrollTop = c.scrollHeight;
+}
+
+// ─── Voice Ask (speech-to-text via Whisper) ───────────────
+async function toggleVoiceQuestion() {
+  const btn = $('#chat-mic-btn');
+  if (state.voiceRecording) {
+    state.voiceRecorder?.stop();
+    return;
+  }
+  if (!state.jobId) { toast('Process a video first', 'info'); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    state.voiceChunks = [];
+    state.voiceRecorder = new MediaRecorder(stream);
+    state.voiceRecorder.ondataavailable = e => state.voiceChunks.push(e.data);
+    state.voiceRecorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      state.voiceRecording = false;
+      btn.classList.remove('recording');
+      await transcribeVoiceQuestion();
+    };
+    state.voiceRecorder.start();
+    state.voiceRecording = true;
+    btn.classList.add('recording');
+    toast('Listening... tap the mic again to stop', 'info', 2500);
+  } catch (err) {
+    toast('Microphone access denied: ' + err.message, 'error');
+  }
+}
+
+async function transcribeVoiceQuestion() {
+  const input = $('#chat-input');
+  const blob = new Blob(state.voiceChunks, { type: 'audio/webm' });
+  if (blob.size < 2000) { toast('Recording too short — try again', 'info'); return; }
+  input.placeholder = 'Transcribing your question...';
+  try {
+    const fd = new FormData();
+    fd.append('file', blob, 'question.webm');
+    const res = await fetch('/api/transcribe-audio', { method: 'POST', body: fd });
+    if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Transcription failed'); }
+    const data = await res.json();
+    const text = (data.text || '').trim();
+    if (!text) { toast('Could not hear anything — try again', 'info'); return; }
+    input.value = text;
+    sendChatMessage();
+  } catch (err) {
+    toast('Voice input failed: ' + err.message, 'error');
+  } finally {
+    input.placeholder = 'Ask a question about the video...';
+  }
 }
 
 // ─── Export Bar ───────────────────────────────────────────
@@ -793,8 +1124,8 @@ async function copyToClipboard() {
   try {
     const res = await fetch(`/api/export/${state.jobId}`); const data = await res.json();
     await navigator.clipboard.writeText(data.markdown);
-    const btn = $('#export-copy-btn'); btn.textContent = '✅ Copied!';
-    setTimeout(() => btn.textContent = '📄 Copy to Clipboard', 2000);
+    const btn = $('#export-copy-btn'); btnLabel(btn, 'Copied!');
+    setTimeout(() => btnLabel(btn, 'Copy to Clipboard'), 2000);
     toast('Copied to clipboard!', 'success');
   } catch (err) { toast('Copy failed', 'error'); }
 }
@@ -802,14 +1133,16 @@ async function copyToClipboard() {
 // ─── Keyboard Shortcuts ───────────────────────────────────
 function setupKeyboardShortcuts() {
   document.addEventListener('keydown', e => {
+    const typing = e.target.matches?.('input, textarea, [contenteditable]');
     if (e.ctrlKey || e.metaKey) {
       if (e.key === 'Enter') { e.preventDefault(); startProcessing(); }
+      if (typing) return; // don't hijack Ctrl+E/D/S while the user is typing
       if (e.key === 'e') { e.preventDefault(); exportMarkdown(); }
       if (e.key === 'd') { e.preventDefault(); $('#theme-toggle')?.click(); }
       if (e.key === 's') { e.preventDefault(); openShareModal(); }
     }
     if (e.key === 'Escape') {
-      ['share-modal', 'email-modal', 'notion-modal'].forEach(closeModal);
+      ['share-modal', 'email-modal'].forEach(closeModal); // integrations.js closes its own
     }
   });
 }
@@ -817,14 +1150,104 @@ function setupKeyboardShortcuts() {
 // ─── Helpers ──────────────────────────────────────────────
 function showSection(id) { $(`#${id}`)?.classList.remove('hidden'); }
 function hideSection(id) { $(`#${id}`)?.classList.add('hidden'); }
-function showError(msg) { $('#error-text').textContent = msg; showSection('error-section'); hideSection('processing-section'); }
+function showError(msg) { $('#error-text').textContent = msg; $('#retry-job')?.classList.add('hidden'); showSection('error-section'); hideSection('processing-section'); }
+function showFailure(status) { showError(status.message || 'Processing failed'); $('#retry-job')?.classList.toggle('hidden', !status.can_retry); }
 function formatTime(s) { return `${Math.floor(s/60)}:${Math.floor(s%60).toString().padStart(2,'0')}`; }
 function escapeHtml(str) { const d = document.createElement('div'); d.textContent = str || ''; return d.innerHTML; }
+// Links written by the AI are untrusted (a video's transcript can steer it):
+// only plain http(s) URLs may become clickable, never javascript: and friends.
+function safeHttpUrl(url) {
+  try { const u = new URL(String(url || '')); return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : ''; }
+  catch (e) { return ''; }
+}
+
+// Update an icon button's text without destroying its SVG icon
+function btnLabel(btn, text) {
+  if (!btn) return;
+  const label = btn.querySelector('.btn-label');
+  if (label) label.textContent = text; else btn.textContent = text;
+}
+
+// A highlight: ==text==, no space or "=" just inside the markers, one line.
+// Kept free of lookbehind so older Safari can parse it.
+const HIGHLIGHT_RE = /==(?=[^\s=])((?:[^=\n]|=(?!=))*?[^\s=])==/g;
+
 function markdownToHtml(md) {
   if (!md) return '';
-  return md
+  // Escape first so LLM output can never inject live HTML (XSS-safe render path)
+  return escapeHtml(md)
+    .replace(HIGHLIGHT_RE, '<mark>$1</mark>')  // ==text== (same rule as doc_export.HIGHLIGHT)
     .replace(/^### (.+)$/gm, '<h3>$1</h3>').replace(/^## (.+)$/gm, '<h2>$1</h2>').replace(/^# (.+)$/gm, '<h1>$1</h1>')
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\*(.+?)\*/g, '<em>$1</em>')
     .replace(/^- (.+)$/gm, '<li>$1</li>').replace(/(<li>.*<\/li>\n?)+/gs, '<ul>$&</ul>')
     .replace(/^---$/gm, '<hr>').replace(/\n\n/g, '</p><p>').replace(/\n/g, '<br>');
+}
+
+// ─── Embedded Video Player (click-to-seek) ────────────────
+function extractYouTubeId(url) {
+  if (!url) return null;
+  const m = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+  return m ? m[1] : null;
+}
+
+function parseTimeToSeconds(t) {
+  if (typeof t === 'number') return t;
+  if (!t) return null;
+  const parts = String(t).trim().split(':').map(Number);
+  if (parts.some(isNaN)) return null;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return parts[0];
+}
+
+function setupVideoPlayer(data) {
+  const videoId = extractYouTubeId(data.url);
+  const wrap = $('#video-player-wrap');
+  if (!wrap) return;
+  if (!videoId) { wrap.classList.add('hidden'); state.videoId = null; state.player = null; return; }
+  if (state.videoId === videoId && state.player) return;
+  state.videoId = videoId;
+  state.player = null;
+  wrap.classList.remove('hidden');
+
+  const create = () => {
+    state.player = new YT.Player('yt-player', {
+      videoId,
+      playerVars: { rel: 0, modestbranding: 1 },
+    });
+  };
+
+  if (window.YT && window.YT.Player) { create(); return; }
+  window.onYouTubeIframeAPIReady = create;
+  if (!document.getElementById('yt-iframe-api')) {
+    const s = document.createElement('script');
+    s.id = 'yt-iframe-api';
+    s.src = 'https://www.youtube.com/iframe_api';
+    document.head.appendChild(s);
+  }
+}
+
+function seekVideo(seconds) {
+  if (seconds == null || isNaN(seconds)) return;
+  if (state.player && typeof state.player.seekTo === 'function') {
+    state.player.seekTo(Math.max(0, Math.floor(seconds)), true);
+    if (typeof state.player.playVideo === 'function') state.player.playVideo();
+    $('#video-player-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  } else if (state.videoId) {
+    window.open(`https://youtu.be/${state.videoId}?t=${Math.floor(seconds)}`, '_blank');
+  } else {
+    toast('Player available for YouTube videos only', 'info');
+  }
+}
+window.seekVideo = seekVideo;
+
+// Turn [12:34]-style citations (or [12:34 - 13:00] ranges) into clickable seek chips
+function renderAnswerWithCitations(answer) {
+  const safe = escapeHtml(answer);
+  const TIME = '\\d{1,2}:\\d{2}(?::\\d{2})?';
+  const re = new RegExp(`\\[(${TIME})(?:\\s*[-–]\\s*(${TIME}))?\\]`, 'g');
+  return safe.replace(re, (_, start) => {
+    const secs = parseTimeToSeconds(start);
+    return `<button class="ts-chip" onclick="seekVideo(${secs})" title="Play from ${start}">▸ ${start}</button>`;
+  });
 }

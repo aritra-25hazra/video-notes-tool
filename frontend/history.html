@@ -5,7 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>History — VideoNotes AI</title>
   <meta name="description" content="Browse all your past processed videos.">
-  <link rel="stylesheet" href="/static/index.css?v=3">
+  <link rel="stylesheet" href="/static/index.css?v=6">
+  <link rel="stylesheet" href="/static/queue.css?v=1">
+  <link rel="stylesheet" href="/static/auth.css?v=1">
+  <link rel="stylesheet" href="/static/tasks.css?v=1">
+  <link rel="stylesheet" href="/static/exam.css?v=1">
+  <link rel="stylesheet" href="/static/privacy.css?v=1">
+  <script src="/static/auth.js?v=3"></script>
+  <script src="/static/notify.js?v=1"></script>
+  <script src="/static/queue.js?v=1"></script>
+  <script src="/static/tasks.js?v=1"></script>
+  <script src="/static/exam.js?v=1"></script>
+  <script src="/static/privacy.js?v=1"></script>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
 </head>
 <body>
@@ -43,12 +54,20 @@
       </div>
     </div>
 
+    <section class="mytasks hidden" id="queue-panel" aria-label="In progress" aria-live="polite"></section>
+    <section class="mytasks" id="mytasks" aria-label="My tasks"></section>
+    <section class="mytasks hidden" id="weak-topics" aria-label="Weak topics"></section>
+
     <div class="history-grid" id="history-grid">
       <div class="empty-state" style="grid-column:1/-1">
         <span class="icon">⏳</span>
         <p>Loading your video history...</p>
       </div>
     </div>
+
+    <footer class="pv-footer">
+      <button type="button" id="privacy-open">🔒 Privacy &amp; data</button>
+    </footer>
   </div>
 
   <script>
@@ -74,6 +93,7 @@
     }
 
     let allJobs = [];
+    let myTasks = null;
 
     async function loadHistory() {
       try {
@@ -96,7 +116,8 @@
       grid.innerHTML = jobs.map(j => {
         const result = j.result_json || {};
         const title = result.title || j.title || 'Untitled Video';
-        const date = j.created_at ? new Date(j.created_at).toLocaleDateString() : '';
+        // created_at is Unix seconds; Date wants milliseconds.
+        const date = j.created_at ? new Date(j.created_at * 1000).toLocaleDateString() : '';
         const duration = result.duration || '';
         const lang = result.language === 'hi' ? '🇮🇳 Hindi' : '🌐 English';
         const words = result.word_count ? `${(result.word_count/1000).toFixed(1)}k words` : '';
@@ -105,7 +126,7 @@
         return `
           <div class="history-card" onclick="openJob('${j.job_id}')">
             <div class="history-thumb">
-              ${thumb ? `<img src="${thumb}" alt="${title}" onerror="this.style.display='none'">` : `<div class="history-thumb-placeholder">🎬</div>`}
+              ${thumb ? `<img src="${thumb}" alt="${escHtml(title)}" onerror="this.style.display='none'">` : `<div class="history-thumb-placeholder">🎬</div>`}
             </div>
             <div class="history-info">
               <div class="history-title">${escHtml(title)}</div>
@@ -138,6 +159,7 @@
         allJobs = allJobs.filter(j => j.job_id !== jobId);
         renderGrid(allJobs);
         document.getElementById('history-count').textContent = `${allJobs.length} videos processed`;
+        if (myTasks) myTasks.reload();
         toast('Job deleted', 'success');
       } catch { toast('Delete failed', 'error'); }
     }
@@ -153,7 +175,11 @@
       renderGrid(filtered);
     });
 
-    loadHistory();
+    Promise.resolve(window.VNAuth && window.VNAuth.ready).then(() => {
+      loadHistory();
+      if (window.TasksPanel) myTasks = window.TasksPanel.mountMyTasks(document.getElementById('mytasks'));
+      if (window.ExamMode) window.ExamMode.mountWeakTopics(document.getElementById('weak-topics'));
+    });
   </script>
 </body>
 </html>

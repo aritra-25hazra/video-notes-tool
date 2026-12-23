@@ -20,7 +20,12 @@ async def generate_quiz(transcript: str, num_questions: int = 10, language: str 
     """
     from services.llm_processor import _call_llm
 
-    lang_inst = "Generate in Hindi (Devanagari). " if language == "hi" else ""
+    import languages as _langs
+
+    lang_inst = ""
+    if _langs.normalize(language) != "en":
+        lang_inst = "Generate ALL output in %s. %s " % (
+            _langs.get_name(language), _langs.instruction(language))
 
     prompt = f"""{lang_inst}You are an expert educator. Based on the following transcript, generate:
 

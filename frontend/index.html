@@ -5,12 +5,48 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Convert long videos into organized notes, timestamps, action items, analytics, quiz, subtitles and more with AI. Supports YouTube, lectures, and meetings.">
     <title>VideoNotes AI — Smart Video Summarizer</title>
-    <link rel="stylesheet" href="/static/index.css?v=3">
+    <link rel="stylesheet" href="/static/index.css?v=6">
+    <link rel="stylesheet" href="/static/features.css?v=1">
+    <link rel="stylesheet" href="/static/auth.css?v=1">
+    <link rel="stylesheet" href="/static/notes-editor.css?v=2">
+    <link rel="stylesheet" href="/static/tasks.css?v=1">
+    <link rel="stylesheet" href="/static/exam.css?v=1">
+    <link rel="stylesheet" href="/static/integrations.css?v=1">
+    <link rel="stylesheet" href="/static/privacy.css?v=1">
     <link rel="manifest" href="/static/manifest.json">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
 </head>
 <body>
+    <!-- ─── SVG Icon Sprite (stroke icons, inherit currentColor) ── -->
+    <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+        <defs>
+            <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></symbol>
+            <symbol id="i-notes" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></symbol>
+            <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="10.5" x2="15.4" y2="6.5"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/></symbol>
+            <symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><polyline points="22 6 12 13 2 6"/></symbol>
+            <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></symbol>
+            <symbol id="i-headphones" viewBox="0 0 24 24"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z"/><path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></symbol>
+            <symbol id="i-captions" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="11" x2="11" y2="11"/><line x1="14" y1="11" x2="18" y2="11"/><line x1="6" y1="15" x2="9" y2="15"/><line x1="12" y1="15" x2="18" y2="15"/></symbol>
+            <symbol id="i-quiz" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
+            <symbol id="i-coach" viewBox="0 0 24 24"><path d="M22 10 12 5 2 10l10 5 10-5z"/><path d="M6 12.5V17c3 3 9 3 12 0v-4.5"/></symbol>
+            <symbol id="i-bookopen" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></symbol>
+            <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol>
+            <symbol id="i-cards" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5-10-5z"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></symbol>
+            <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></symbol>
+            <symbol id="i-check" viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></symbol>
+            <symbol id="i-quote" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+            <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></symbol>
+            <symbol id="i-chart" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></symbol>
+            <symbol id="i-linknodes" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+            <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></symbol>
+            <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></symbol>
+            <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+            <symbol id="i-zap" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10"/></symbol>
+            <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+        </defs>
+    </svg>
+
     <!-- Animated 3D Mesh Gradient Background -->
     <div class="mesh-bg" id="mesh-bg">
         <div class="blob blob-1"></div>
@@ -30,8 +66,8 @@
                 <span class="nav-logo-text">VideoNotes AI</span>
             </a>
             <div class="nav-links">
-                <a href="/app" class="nav-link active" id="nav-app">⚡ App</a>
-                <a href="/history" class="nav-link" id="nav-history">📚 History</a>
+                <a href="/app" class="nav-link active" id="nav-app"><svg class="icon-svg"><use href="#i-zap"/></svg> App</a>
+                <a href="/history" class="nav-link" id="nav-history"><svg class="icon-svg"><use href="#i-clock"/></svg> History</a>
             </div>
             <div class="nav-actions">
                 <button class="theme-toggle" id="theme-toggle" title="Toggle light/dark mode">🌙</button>
@@ -76,28 +112,31 @@
                 <h3>✉️ Email Notes</h3>
                 <button class="modal-close" onclick="closeModal('email-modal')">✕</button>
             </div>
-            <p style="color:var(--text-secondary);margin-bottom:var(--space-lg)">Send the full notes summary to your email.</p>
-            <input type="email" class="url-input" id="email-input" placeholder="you@example.com" style="margin-bottom:var(--space-md);width:100%">
-            <button class="process-btn" onclick="sendEmail()" style="width:100%;justify-content:center">✉️ Send Notes</button>
+            <p style="color:var(--text-secondary);margin-bottom:var(--space-lg)">Send these notes, with their moments, tasks and pinned notes, to one email address. The email names you as the sender. You can send 5 an hour.</p>
+            <input type="email" class="url-input" id="email-input" placeholder="you@example.com" autocomplete="email" maxlength="254" aria-label="Email address" style="margin-bottom:var(--space-md);width:100%">
+            <button class="process-btn" id="email-send" onclick="sendEmail()" style="width:100%;justify-content:center">✉️ Send Notes</button>
         </div>
     </div>
 
-    <!-- ─── Notion Modal ──────────────────────────────── -->
-    <div id="notion-modal" class="modal-overlay hidden">
-        <div class="modal-card glass-card">
+    <!-- ─── Notion Modal (body drawn by integrations.js) ── -->
+    <div id="notion-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="notion-modal-title">
+        <div class="modal-card glass-card int-card">
             <div class="modal-header">
-                <h3>📝 Export to Notion</h3>
-                <button class="modal-close" onclick="closeModal('notion-modal')">✕</button>
+                <h3 id="notion-modal-title">📝 Export to Notion</h3>
+                <button class="modal-close" onclick="closeModal('notion-modal')" aria-label="Close">✕</button>
             </div>
-            <p style="color:var(--text-secondary);margin-bottom:var(--space-md)">Enter your Notion credentials. These are saved locally in your browser only — never sent to our server.</p>
-            <label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:4px">Notion API Key</label>
-            <input type="password" class="url-input" id="notion-api-key" placeholder="secret_..." style="margin-bottom:var(--space-md);width:100%">
-            <label style="font-size:0.85rem;color:var(--text-muted);display:block;margin-bottom:4px">Database/Page ID</label>
-            <input type="text" class="url-input" id="notion-db-id" placeholder="32-character page ID" style="margin-bottom:var(--space-lg);width:100%">
-            <button class="process-btn" onclick="exportToNotion()" style="width:100%;justify-content:center">📤 Push to Notion</button>
-            <p style="font-size:0.75rem;color:var(--text-muted);margin-top:var(--space-sm);text-align:center">
-                <a href="https://notion.so/my-integrations" target="_blank" style="color:var(--blob-3)">Get your API key →</a>
-            </p>
+            <div id="notion-body"></div>
+        </div>
+    </div>
+
+    <!-- ─── Google Docs Modal (body drawn by integrations.js) ── -->
+    <div id="gdocs-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="gdocs-modal-title">
+        <div class="modal-card glass-card int-card">
+            <div class="modal-header">
+                <h3 id="gdocs-modal-title">📄 Save to Google Docs</h3>
+                <button class="modal-close" onclick="closeModal('gdocs-modal')" aria-label="Close">✕</button>
+            </div>
+            <div id="gdocs-body"></div>
         </div>
     </div>
 
@@ -124,8 +163,12 @@
             <div id="url-input-area">
                 <div class="url-input-group">
                     <input type="text" class="url-input" id="video-url"
-                           placeholder="Paste video URL — e.g. https://youtube.com/watch?v=..."
+                           placeholder="Paste a video or playlist URL — e.g. https://youtube.com/watch?v=..."
                            autocomplete="off">
+                </div>
+                <div class="feat-toolbar" style="margin-top:var(--space-md);margin-bottom:0">
+                    <button class="toolbar-btn" id="btn-playlist" title="Expand a playlist or channel into individual videos">📚 <span class="btn-label">Expand Playlist</span></button>
+                    <span class="feat-hint">Paste a playlist or channel URL to process a whole course in one batch.</span>
                 </div>
             </div>
 
@@ -134,7 +177,7 @@
                 <div class="upload-area" id="upload-drop-zone">
                     <span class="icon">📤</span>
                     <p class="label"><strong>Click to upload</strong> or drag &amp; drop</p>
-                    <p class="label" style="font-size:0.8rem; margin-top:4px; color:var(--text-muted)">MP4, MKV, AVI, MP3, WAV (max 500MB)</p>
+                    <p class="label" id="upload-limit" style="font-size:0.8rem; margin-top:4px; color:var(--text-muted)">MP4, MOV, MKV, MP3, WAV, M4A (max 500 MB)</p>
                     <input type="file" id="file-input" accept="video/*,audio/*">
                     <p class="upload-file-name hidden" id="file-name"></p>
                 </div>
@@ -142,10 +185,26 @@
 
             <!-- Live Recording -->
             <div id="record-input-area" class="hidden">
-                <div style="text-align:center; padding:var(--space-2xl)">
-                    <button class="toolbar-btn" id="record-btn" style="font-size:1rem;padding:var(--space-md) var(--space-2xl)">🔴 Start Recording</button>
-                    <p id="record-status" style="margin-top:var(--space-md);color:var(--text-muted);font-size:0.85rem">Click to start recording from your microphone</p>
+                <div style="text-align:center; padding:var(--space-xl) var(--space-lg) var(--space-lg)">
+                    <button class="toolbar-btn" id="record-btn" style="font-size:1rem;padding:var(--space-md) var(--space-2xl)">🔴 Record &amp; Upload</button>
+                    <p id="record-status" style="margin-top:var(--space-md);color:var(--text-muted);font-size:0.85rem">Records first, transcribes after you stop</p>
                     <p id="record-timer" class="hidden" style="font-family:'JetBrains Mono',monospace;font-size:1.5rem;margin-top:var(--space-md);color:var(--accent-teal)">00:00</p>
+                </div>
+
+                <!-- Live streaming transcription -->
+                <div class="live-panel" style="border-top:1px solid var(--border);padding-top:var(--space-lg)">
+                    <h4 style="margin-bottom:var(--space-sm)">⚡ Live Transcription</h4>
+                    <p class="feat-hint" style="margin-bottom:var(--space-md)">Streams your microphone to Whisper and transcribes as you speak — for lectures and meetings happening right now.</p>
+                    <div class="live-status-row">
+                        <span class="live-dot" id="live-dot"></span>
+                        <span id="live-state" style="font-size:0.85rem;color:var(--text-secondary)">Idle</span>
+                        <span class="live-timer" id="live-timer">00:00</span>
+                        <input type="text" class="gsearch-input" id="live-title" placeholder="Session title (optional)" style="max-width:240px;padding:7px 14px;font-size:0.82rem">
+                        <button class="toolbar-btn" id="live-start">⚡ <span class="btn-label">Start Live</span></button>
+                        <button class="toolbar-btn hidden" id="live-stop">⏹ <span class="btn-label">Stop</span></button>
+                        <button class="toolbar-btn hidden" id="live-finalize">✨ Make Notes</button>
+                    </div>
+                    <div class="live-transcript" id="live-transcript"><span style="color:var(--text-muted)">Your live transcript will appear here…</span></div>
                 </div>
             </div>
 
@@ -165,10 +224,9 @@
             <div class="controls-row">
                 <div class="lang-switch-wrapper">
                     <span class="lang-label">Output Language:</span>
-                    <div class="language-toggle">
-                        <button class="lang-btn active" data-lang="en" id="lang-en">🇬🇧 ENG</button>
-                        <button class="lang-btn" data-lang="hi" id="lang-hi">🇮🇳 हिंदी</button>
-                    </div>
+                    <select class="lang-select" id="lang-select" title="Output language for notes, recap audio and chat">
+                        <option value="en">🇬🇧 English</option>
+                    </select>
                 </div>
                 <button class="process-btn" id="process-btn">
                     <span id="btn-text">⚡ Process Video</span>
@@ -193,11 +251,23 @@
                 <div class="stage-chip" data-stage="indexing_rag"><span class="dot"></span>Search Index</div>
                 <div class="stage-chip" data-stage="analyzing"><span class="dot"></span>Analytics</div>
             </div>
+            <div class="progress-actions">
+                <div class="notify-opts">
+                    <button type="button" class="job-action" id="notify-browser" aria-pressed="false">🔔 Notify me</button>
+                    <button type="button" class="job-action hidden" id="notify-email-open">✉️ Email me when it's ready</button>
+                    <form class="notify-email hidden" id="notify-email-form">
+                        <input type="email" class="url-input" id="notify-email" placeholder="you@example.com" autocomplete="email" maxlength="254" required aria-label="Email address for the ready notice">
+                        <button type="submit" class="job-action">Save</button>
+                    </form>
+                    <span class="notify-email-set hidden" id="notify-email-set"><span id="notify-email-text"></span> <button type="button" class="link-btn" id="notify-email-undo">Undo</button></span>
+                </div>
+                <button type="button" class="job-action danger" id="cancel-job">Cancel</button>
+            </div>
         </section>
 
         <!-- ─── Error ──────────────────────────────────── -->
         <div id="error-section" class="hidden">
-            <div class="error-message"><span>⚠️</span><span id="error-text"></span></div>
+            <div class="error-message"><span>⚠️</span><span id="error-text"></span><button type="button" class="job-action hidden" id="retry-job">↻ Try again</button></div>
         </div>
 
         <!-- ─── Summary Dashboard Cards ────────────────── -->
@@ -216,17 +286,37 @@
         <!-- ─── Toolbar ────────────────────────────────── -->
         <section id="toolbar-section" class="hidden slide-up">
             <div class="toolbar-bar" id="toolbar-bar">
-                <button class="toolbar-btn" id="btn-pdf" title="Export as PDF">📄 PDF Export</button>
-                <button class="toolbar-btn" id="btn-share" title="Share results">🔗 Share</button>
-                <button class="toolbar-btn" id="btn-email" title="Email notes">✉️ Email</button>
-                <button class="toolbar-btn" id="btn-notion" title="Export to Notion">📝 Notion</button>
-                <button class="toolbar-btn" id="btn-tts" title="Read aloud">🔊 Read Aloud</button>
-                <button class="toolbar-btn" id="btn-srt" title="Download subtitles">📺 Subtitles</button>
-                <button class="toolbar-btn" id="btn-quiz" title="Generate quiz">🧠 Quiz</button>
-                <button class="toolbar-btn" id="btn-coach" title="AI meeting coach">🎓 AI Coach</button>
-                <button class="toolbar-btn" id="btn-reading" title="Reading list">📚 Reading</button>
-                <button class="toolbar-btn" id="btn-followup" title="Follow-up email draft">📋 Follow-up</button>
-                <button class="toolbar-btn" id="btn-anki-export" title="Export to Anki">🃏 Anki</button>
+                <button class="toolbar-btn" id="btn-pdf" title="Export as PDF"><svg class="icon-svg"><use href="#i-file"/></svg><span class="btn-label">PDF Export</span></button>
+                <button class="toolbar-btn" id="btn-share" title="Share results"><svg class="icon-svg"><use href="#i-share"/></svg><span class="btn-label">Share</span></button>
+                <button class="toolbar-btn" id="btn-email" title="Email notes"><svg class="icon-svg"><use href="#i-mail"/></svg><span class="btn-label">Email</span></button>
+                <button class="toolbar-btn" id="btn-notion" title="Export to Notion"><svg class="icon-svg"><use href="#i-book"/></svg><span class="btn-label">Notion</span></button>
+                <button class="toolbar-btn hidden" id="btn-gdocs" title="Save as a Google Doc in your Drive">📄 <span class="btn-label">Google Docs</span></button>
+                <button class="toolbar-btn" id="btn-recap" title="Generate a spoken audio recap"><svg class="icon-svg"><use href="#i-headphones"/></svg><span class="btn-label">Audio Recap</span></button>
+                <button class="toolbar-btn" id="btn-srt" title="Download subtitles"><svg class="icon-svg"><use href="#i-captions"/></svg><span class="btn-label">Subtitles</span></button>
+                <button class="toolbar-btn" id="btn-quiz" title="Generate quiz"><svg class="icon-svg"><use href="#i-quiz"/></svg><span class="btn-label">Quiz</span></button>
+                <button class="toolbar-btn" id="btn-exam" title="Closed-book practice exam that tracks your weak topics">📝 <span class="btn-label">Exam</span></button>
+                <button class="toolbar-btn" id="btn-coach" title="AI meeting coach"><svg class="icon-svg"><use href="#i-coach"/></svg><span class="btn-label">AI Coach</span></button>
+                <button class="toolbar-btn" id="btn-reading" title="Reading list"><svg class="icon-svg"><use href="#i-bookopen"/></svg><span class="btn-label">Reading</span></button>
+                <button class="toolbar-btn" id="btn-followup" title="Follow-up email draft"><svg class="icon-svg"><use href="#i-clipboard"/></svg><span class="btn-label">Follow-up</span></button>
+                <button class="toolbar-btn" id="btn-anki-export" title="Export to Anki"><svg class="icon-svg"><use href="#i-cards"/></svg><span class="btn-label">Anki</span></button>
+                <button class="toolbar-btn" id="btn-reel" title="Cut the key moments into a short video">🎬 <span class="btn-label">Highlight Reel</span></button>
+                <button class="toolbar-btn" id="btn-study" title="Spaced-repetition review deck">🧩 <span class="btn-label">Study</span></button>
+                <button class="toolbar-btn" id="btn-gsearch" title="Search across every video you have processed">🔍 <span class="btn-label">Search All</span></button>
+            </div>
+        </section>
+
+        <!-- ─── Audio Recap ────────────────────────────── -->
+        <section id="recap-section" class="hidden slide-up">
+            <div class="glass-card recap-card">
+                <div class="recap-header">
+                    <svg class="icon-svg recap-icon"><use href="#i-headphones"/></svg>
+                    <div>
+                        <h3>Audio Recap</h3>
+                        <p class="recap-sub" id="recap-status">A short spoken summary of the notes, narrated by a neural voice.</p>
+                    </div>
+                    <a class="toolbar-btn recap-download hidden" id="recap-download" download="recap.mp3" title="Download MP3"><svg class="icon-svg"><use href="#i-download"/></svg><span class="btn-label">MP3</span></a>
+                </div>
+                <audio id="recap-audio" controls preload="none" class="recap-audio hidden"></audio>
             </div>
         </section>
 
@@ -240,27 +330,40 @@
                     </div>
                 </div>
 
-                <div class="result-tabs" id="main-result-tabs">
-                    <button class="result-tab active" data-tab="notes" id="rtab-notes">📝 Notes</button>
-                    <button class="result-tab" data-tab="timestamps" id="rtab-timestamps">⏱️ Timestamps <span class="count" id="ts-count">0</span></button>
-                    <button class="result-tab" data-tab="actions" id="rtab-actions">✅ Actions <span class="count" id="act-count">0</span></button>
-                    <button class="result-tab" data-tab="quotes" id="rtab-quotes">💬 Quotes <span class="count" id="qt-count">0</span></button>
-                    <button class="result-tab" data-tab="chapters" id="rtab-chapters">📑 Chapters <span class="count" id="ch-count">0</span></button>
-                    <button class="result-tab" data-tab="analytics" id="rtab-analytics">📊 Analytics</button>
-                    <button class="result-tab" data-tab="concepts" id="rtab-concepts">🔗 Concepts <span class="count" id="con-count">0</span></button>
+                <!-- Embedded player: timestamps, chapters & chat citations seek this -->
+                <div class="video-player-wrap hidden" id="video-player-wrap">
+                    <div id="yt-player"></div>
                 </div>
 
-                <div class="tab-panel active" id="panel-notes"><div class="notes-content" id="notes-content"><div class="empty-state"><span class="icon">📝</span><p>Notes will appear here after processing</p></div></div></div>
+                <div class="result-tabs" id="main-result-tabs">
+                    <button class="result-tab active" data-tab="notes" id="rtab-notes"><svg class="icon-svg"><use href="#i-notes"/></svg> Notes</button>
+                    <button class="result-tab" data-tab="mynotes" id="rtab-mynotes">📌 My Notes <span class="count" id="ann-count">0</span></button>
+                    <button class="result-tab" data-tab="timestamps" id="rtab-timestamps"><svg class="icon-svg"><use href="#i-clock"/></svg> Timestamps <span class="count" id="ts-count">0</span></button>
+                    <button class="result-tab" data-tab="actions" id="rtab-actions"><svg class="icon-svg"><use href="#i-check"/></svg> Tasks <span class="count" id="act-count">0</span></button>
+                    <button class="result-tab" data-tab="quotes" id="rtab-quotes"><svg class="icon-svg"><use href="#i-quote"/></svg> Quotes <span class="count" id="qt-count">0</span></button>
+                    <button class="result-tab" data-tab="chapters" id="rtab-chapters"><svg class="icon-svg"><use href="#i-bookmark"/></svg> Chapters <span class="count" id="ch-count">0</span></button>
+                    <button class="result-tab" data-tab="analytics" id="rtab-analytics"><svg class="icon-svg"><use href="#i-chart"/></svg> Analytics</button>
+                    <button class="result-tab" data-tab="concepts" id="rtab-concepts"><svg class="icon-svg"><use href="#i-linknodes"/></svg> Concepts <span class="count" id="con-count">0</span></button>
+                    <button class="result-tab" data-tab="mindmap" id="rtab-mindmap">🧠 Mind Map</button>
+                    <button class="result-tab" data-tab="slides" id="rtab-slides">🖼️ Slides</button>
+                    <button class="result-tab" data-tab="emotion" id="rtab-emotion">📈 Tone</button>
+                </div>
+
+                <div class="tab-panel active" id="panel-notes"><div class="notes-toolbar hidden" id="notes-toolbar"></div><div class="notes-editor hidden" id="notes-editor"></div><div class="notes-content" id="notes-content"><div class="empty-state"><span class="icon">📝</span><p>Notes will appear here after processing</p></div></div></div>
+                <div class="tab-panel" id="panel-mynotes"><div id="mynotes-content"></div></div>
                 <div class="tab-panel" id="panel-timestamps"><div class="timestamps-list" id="timestamps-list"></div></div>
-                <div class="tab-panel" id="panel-actions"><div class="actions-list" id="actions-list"></div></div>
+                <div class="tab-panel" id="panel-actions"><div class="tasks-toolbar hidden" id="tasks-toolbar"></div><div class="actions-list" id="actions-list"></div></div>
                 <div class="tab-panel" id="panel-quotes"><div class="quotes-list" id="quotes-list"></div></div>
                 <div class="tab-panel" id="panel-chapters"><div class="chapters-list" id="chapters-list"></div></div>
                 <div class="tab-panel" id="panel-analytics"><div class="analytics-grid" id="analytics-grid"></div></div>
                 <div class="tab-panel" id="panel-concepts"><div class="concepts-grid" id="concepts-grid"></div></div>
+                <div class="tab-panel" id="panel-mindmap"><div id="mindmap-content"></div></div>
+                <div class="tab-panel" id="panel-slides"><div id="slides-content"></div></div>
+                <div class="tab-panel" id="panel-emotion"><div id="emotion-content"></div></div>
 
                 <div class="export-bar">
-                    <button class="export-btn" id="export-md-btn">📋 Export Markdown</button>
-                    <button class="export-btn" id="export-copy-btn">📄 Copy to Clipboard</button>
+                    <button class="export-btn" id="export-md-btn"><svg class="icon-svg"><use href="#i-download"/></svg><span class="btn-label">Export Markdown</span></button>
+                    <button class="export-btn" id="export-copy-btn"><svg class="icon-svg"><use href="#i-copy"/></svg><span class="btn-label">Copy to Clipboard</span></button>
                 </div>
             </div>
         </section>
@@ -270,10 +373,18 @@
             <div class="glass-card">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-lg)">
                     <h3>🧠 Quiz &amp; Flashcards</h3>
-                    <button class="toolbar-btn" id="btn-anki-export2">📥 Export Anki</button>
+                    <div style="display:flex;gap:var(--space-sm)">
+                        <button class="toolbar-btn" id="btn-quiz-new" title="Replace these questions with a fresh set">↻ <span class="btn-label">New questions</span></button>
+                        <button class="toolbar-btn" id="btn-anki-export2"><svg class="icon-svg"><use href="#i-cards"/></svg><span class="btn-label">Export Anki</span></button>
+                    </div>
                 </div>
                 <div id="quiz-content"></div>
             </div>
+        </section>
+
+        <!-- ─── Exam Mode ──────────────────────────────── -->
+        <section id="exam-section" class="hidden slide-up" aria-label="Exam mode">
+            <div class="glass-card exam-card" id="exam-root"></div>
         </section>
 
         <!-- ─── Coach Section ──────────────────────────── -->
@@ -289,6 +400,14 @@
             <div class="glass-card">
                 <h3 style="margin-bottom:var(--space-lg)">📚 Recommended Reading</h3>
                 <div id="reading-content"></div>
+            </div>
+        </section>
+
+        <!-- ─── Highlight Reel ─────────────────────────── -->
+        <section id="reel-section" class="hidden slide-up">
+            <div class="glass-card">
+                <h3 style="margin-bottom:var(--space-lg)">🎬 Highlight Reel</h3>
+                <div id="reel-content"></div>
             </div>
         </section>
 
@@ -308,17 +427,98 @@
             </div>
             <div class="chat-input-group">
                 <input type="text" class="chat-input" id="chat-input" placeholder="Ask a question about the video..." autocomplete="off">
-                <button class="chat-send-btn" id="chat-send-btn">➤</button>
+                <button class="chat-mic-btn" id="chat-mic-btn" title="Ask by voice"><svg class="icon-svg"><use href="#i-mic"/></svg></button>
+                <button class="chat-send-btn" id="chat-send-btn" title="Send"><svg class="icon-svg"><use href="#i-send"/></svg></button>
             </div>
         </section>
 
     </div>
 
-    <script src="/static/app.js?v=6"></script>
+    <script src="/static/auth.js?v=3"></script>
+    <script src="/static/notify.js?v=1"></script>
+    <script src="/static/app.js?v=15"></script>
+    <script src="/static/features.js?v=2"></script>
+    <script src="/static/notes-editor.js?v=2"></script>
+    <script src="/static/tasks.js?v=1"></script>
+    <script src="/static/exam.js?v=1"></script>
+    <script src="/static/integrations.js?v=1"></script>
+    <script src="/static/privacy.js?v=1"></script>
     <script>
         if ('serviceWorker' in navigator) {
             navigator.serviceWorker.register('/static/sw.js').catch(() => {});
         }
     </script>
+
+    <!-- ─── Global Search Modal ────────────────────────── -->
+    <div id="gsearch-modal" class="feat-modal hidden">
+        <div class="feat-modal-box">
+            <div class="feat-modal-head">
+                <h3>🔍 Search Your Whole Library</h3>
+                <button class="feat-close" data-feat-close="gsearch-modal">&times;</button>
+            </div>
+            <p class="feat-hint" style="margin-bottom:var(--space-md)">Semantic search across every video you have processed — meaning, not just keywords.</p>
+            <div class="gsearch-bar">
+                <input type="text" class="gsearch-input" id="gsearch-input" placeholder="e.g. how does backpropagation work?">
+                <button class="toolbar-btn" id="gsearch-go">Search</button>
+            </div>
+            <div class="feat-toolbar">
+                <button class="toolbar-btn" id="gsearch-backfill" title="Index videos you processed before this feature existed">Index past videos</button>
+            </div>
+            <div class="gsearch-results" id="gsearch-results">
+                <div class="feat-empty"><span class="icon">🔍</span><p>Ask anything across all your notes.</p></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ─── Playlist Modal ─────────────────────────────── -->
+    <div id="playlist-modal" class="feat-modal hidden">
+        <div class="feat-modal-box">
+            <div class="feat-modal-head">
+                <h3>📚 <span id="pl-title">Playlist</span></h3>
+                <button class="feat-close" data-feat-close="playlist-modal">&times;</button>
+            </div>
+            <div class="feat-toolbar">
+                <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;cursor:pointer">
+                    <input type="checkbox" id="pl-select-all" checked style="accent-color:var(--blob-1);width:16px;height:16px"> Select all
+                </label>
+                <span class="feat-hint" id="pl-count"></span>
+            </div>
+            <div class="playlist-list" id="pl-list"></div>
+            <div class="feat-toolbar">
+                <button class="toolbar-btn" id="pl-process">⚡ Process Selected</button>
+                <span class="feat-hint">Each video becomes its own set of notes. Max 25 per batch.</span>
+            </div>
+            <div class="pl-batch-status" id="pl-batch-status"></div>
+        </div>
+    </div>
+
+    <!-- ─── Spaced Repetition Modal ────────────────────── -->
+    <div id="srs-modal" class="feat-modal hidden">
+        <div class="feat-modal-box">
+            <div class="feat-modal-head">
+                <h3>🧩 Study Deck</h3>
+                <button class="feat-close" data-feat-close="srs-modal">&times;</button>
+            </div>
+            <div class="srs-stats" id="srs-stats"></div>
+            <div class="feat-toolbar">
+                <button class="toolbar-btn" id="srs-seed">➕ Add this video&rsquo;s cards</button>
+                <span class="feat-hint">Cards resurface on an SM-2 schedule — the algorithm Anki uses.</span>
+            </div>
+            <div class="srs-card-stage" id="srs-stage"></div>
+            <div style="text-align:center">
+                <button class="toolbar-btn hidden" id="srs-reveal">Show Answer</button>
+            </div>
+            <div class="srs-grades hidden" id="srs-grades">
+                <button class="srs-grade" data-q="0">Blackout</button>
+                <button class="srs-grade" data-q="1">Wrong</button>
+                <button class="srs-grade" data-q="2">Almost</button>
+                <button class="srs-grade" data-q="3">Hard</button>
+                <button class="srs-grade" data-q="4">Good</button>
+                <button class="srs-grade" data-q="5">Easy</button>
+            </div>
+            <div class="srs-progress" id="srs-progress"></div>
+        </div>
+    </div>
+
 </body>
 </html>
